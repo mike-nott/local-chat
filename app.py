@@ -44,9 +44,21 @@ STATUS_TIMEOUT = 15                           # seconds for an MCP server's serv
 
 # ---- names -------------------------------------------------------------------------------------------------------
 def tidy_name(name):
-    """'spark-1' → 'Spark 1', 'ai-server-1' → 'AI Server 1', 'MacBook Pro' unchanged."""
-    words = [w for w in re.split(r"[-_\s]+", name or "") if w]
-    return " ".join("AI" if w.lower() == "ai" else w[:1].upper() + w[1:] for w in words)
+    """'spark-1' → 'Spark 1', 'ai-server-1' → 'AI Server 1', 'dgx-sparks' → 'DGX Sparks', 'MacBook Pro' unchanged.
+    Short words with no vowels are initials (DGX, GPU, RTX)."""
+    def word(w):
+        if w.lower() == "ai" or (len(w) <= 4 and w.isalpha() and not re.search(r"[aeiouy]", w, re.I)): return w.upper()
+        return w[:1].upper() + w[1:]
+    return " ".join(word(w) for w in re.split(r"[-_\s]+", name or "") if w)
+
+def page_title(url, machine):
+    """The name in the address the page was opened with (its Tailscale name: dgx-sparks.….ts.net → DGX Sparks), else the
+    computer's. Where both name the same thing (macbook-pro / MacBook Pro), the computer's spelling wins."""
+    host = urllib.parse.urlsplit(url or "").hostname or ""
+    if not host or host == "localhost" or re.fullmatch(r"[\d.]+|[\da-f:]+", host): return machine
+    label = host.split(".")[0]
+    flat = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
+    return machine if flat(label) == flat(machine) else tidy_name(label) or machine
 
 @st.cache_resource(show_spinner=False)
 def machine_title():
@@ -360,7 +372,8 @@ def backend_servers(cli, fresh=False):
 
 
 # ---- page --------------------------------------------------------------------------------------------------------------
-TITLE = machine_title()
+try: TITLE = page_title(st.context.url, machine_title())   # per visit: the address the browser used
+except Exception: TITLE = machine_title()
 st.set_page_config(page_title=TITLE, page_icon=os.path.join(HERE, "static", "icon-512.png"), layout="centered",
                    initial_sidebar_state="auto")        # auto: open on a computer, closed on a phone
 ss = st.session_state

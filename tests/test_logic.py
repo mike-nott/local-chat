@@ -13,7 +13,13 @@ exec(compile(src[:src.index("# ---- page ----")], APP, "exec"), app)   # everyth
 def test_names():
     t = app["tidy_name"]
     assert t("spark-1") == "Spark 1" and t("ai-server-1") == "AI Server 1" and t("MacBook Pro") == "MacBook Pro"
-    assert t("dgx_spark") == "Dgx Spark" and t("") == ""
+    assert t("dgx_spark") == "DGX Spark" and t("dgx-sparks") == "DGX Sparks" and t("rtx-box") == "RTX Box" and t("") == ""
+    assert t("spark1") == "Spark1" and t("my-mac") == "My Mac"                       # words with vowels or digits stay words
+    pt = app["page_title"]
+    assert pt("https://dgx-sparks.tailb0722d.ts.net/", "Spark1") == "DGX Sparks"
+    assert pt("https://macbook-pro.tailb0722d.ts.net/", "MacBook Pro") == "MacBook Pro"   # same name: the computer's spelling
+    assert pt("http://127.0.0.1:8501/", "Spark1") == "Spark1" and pt("http://localhost:8501/", "Spark1") == "Spark1"
+    assert pt("http://192.168.1.6:8501/", "Spark1") == "Spark1" and pt(None, "Spark1") == "Spark1"
     m = app["mcp_name"]
     assert m("comfy") == "Comfy-MCP" and m("comfy-mcp") == "Comfy-MCP" and m("fleet_mcp") == "Fleet-MCP" and m(None) == "MCP"
 

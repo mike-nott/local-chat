@@ -13,7 +13,8 @@ than a full platform.
 
 ## Features
 
-- Finds everything by itself. It names itself after the machine (`spark-1` → **Spark 1**), and every 30 seconds it
+- Finds everything by itself. It names itself after the address you open it with, its Tailscale name
+  (`dgx-sparks.….ts.net` → **DGX Sparks**), or the machine's name when opened by IP; and every 30 seconds it
   checks every port open on the box for inference servers (`/v1/models`) and MCP servers (`/mcp`). A box that swaps
   engines or models is picked up without a restart
 - A model picker when the box is running more than one model, across all the servers it found
