@@ -456,6 +456,10 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 .turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
 .turnnote {{color: {P['warn']}; font-size: 0.72rem; margin-top: -0.3rem;}}
 .hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
+.loading {{display: flex; align-items: center; justify-content: center; gap: 0.7rem; margin-top: 26vh; color: {P['muted']}; font-size: 0.9rem;}}
+.loading .ring {{width: 1.1rem; height: 1.1rem; border-radius: 50%; border: 2px solid {P['border']}; border-top-color: {P['ctl']};
+  animation: lc-spin 0.8s linear infinite;}}
+@keyframes lc-spin {{to {{transform: rotate(360deg);}}}}
 /* composer */
 [data-testid="stChatInput"], [data-testid="stChatInput"] > div {{background: {P['input']} !important; border: 1px solid {P['border']} !important;
   border-radius: 1.4rem !important; box-shadow: 0 4px 24px rgba(0,0,0,{P['shadow']});}}
@@ -506,6 +510,9 @@ def draw_backends(m, cli, where):
 
 
 # ---- sidebar -----------------------------------------------------------------------------------------------------------
+hello = st.empty()                                # a spinner while the box is scanned and the MCP servers connect, then the welcome
+hello.markdown('<div class="loading"><span class="ring"></span>Finding models and tools…</div>', unsafe_allow_html=True)
+
 with st.sidebar:
     LLMS, FOUND_MCP = scan()
     if not LLMS: scan.clear()                         # nothing yet: look again on the next poll, not in 30 s
@@ -651,8 +658,8 @@ def elide(body):
                 if p.get("type") == "image_url": p["image_url"] = {"url": f"<image {len(p['image_url']['url']) * 3 // 4 // 1024} KB>"}
     return b
 
-hello = st.empty()
-if not ss.msgs: hello.markdown('<div class="hello">How can I help?</div>', unsafe_allow_html=True)
+if ss.msgs: hello.empty()
+else: hello.markdown('<div class="hello">How can I help?</div>', unsafe_allow_html=True)
 
 for m in ss.msgs:
     with st.chat_message(m["role"]):
