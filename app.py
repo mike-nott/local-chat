@@ -7,7 +7,7 @@ import base64, html, itertools, json, os, re, socket, subprocess, sys, threading
 from concurrent.futures import ThreadPoolExecutor
 import requests, streamlit as st
 
-VERSION = "1.0"                                          # bump for notable changes, with a matching git tag (v1.0)
+VERSION = "1.1"                                          # bump for notable changes, with a matching git tag (v1.0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "settings.toml")
 LEGACY_PATH = os.path.join(HERE, "servers.toml")         # before settings.toml: its MCP entries are carried across once
@@ -371,7 +371,8 @@ def backend_servers(cli, fresh=False):
 
 # ---- page --------------------------------------------------------------------------------------------------------------
 TITLE = machine_title()
-st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
+st.set_page_config(page_title=TITLE, page_icon=os.path.join(HERE, "static", "icon-512.png"), layout="centered",
+                   initial_sidebar_state="auto")        # auto: open on a computer, closed on a phone
 ss = st.session_state
 for k, v in dict(msgs=[], temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, tool_rounds=TOOL_ROUNDS_DEFAULT,
                  tool_chars=TOOL_CHARS_DEFAULT, show_meta=True, thinking=True, system="",
@@ -483,7 +484,44 @@ code, {MD} code {{background: {P['bubble']} !important; color: {P['text']} !impo
 pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}} pre code, [data-testid="stCode"] code {{border: none;}}
 [data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] span, [data-testid="stText"] {{color: {P['text']} !important; opacity: 1 !important;}}
 [data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
+.st-key-headtags {{display: none;}}
+/* phones: room for the notch and home bar when opened from the home screen, 16px text boxes so iOS doesn't zoom,
+   and touch targets of about 40px */
+[data-testid="stBottom"] > div {{padding-bottom: env(safe-area-inset-bottom);}}
+@media (max-width: 640px) {{
+  .block-container {{padding: calc(1.5rem + env(safe-area-inset-top)) 1rem 7rem;}}
+  [data-testid="stSidebarUserContent"] {{padding-top: calc(0.4rem + env(safe-area-inset-top));}}
+  [data-testid="stExpandSidebarButton"] {{top: env(safe-area-inset-top); min-width: 44px; min-height: 44px;}}
+  .hello {{margin-top: 18vh; font-size: 1.6rem;}} .loading {{margin-top: 20vh;}}
+  input, textarea, [data-testid="stChatInput"] textarea, [data-testid="stTextInputRootElement"] input,
+  [data-testid="stSelectbox"] input, [data-testid="stTextArea"] textarea {{font-size: 16px !important;}}
+  [data-testid="stButtonGroup"] [role="radiogroup"] {{flex-wrap: wrap;}}
+  {SEG} {{min-height: 40px !important; padding: 0.3rem 0.7rem !important; max-width: none !important;}}
+  {SEG} * {{font-size: 0.85rem !important; overflow: visible !important; text-overflow: clip !important;}}
+  [data-testid="stSidebar"] [data-testid="stCheckbox"] label {{min-height: 40px; align-items: center;}}
+  [class*="st-key-mcprow_"] [data-testid="stBaseButton-tertiary"] {{min-width: 40px; min-height: 40px;}}
+  [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{min-height: 40px;}}
+}}
 </style>""", unsafe_allow_html=True)
+
+# Home-screen app: iOS and Android read these from the page when it's added to the home screen. Streamlit has no way to
+# set <head> tags, so a script adds them: the icon (static/, served by Streamlit), full-screen with no browser bars, the
+# box's name, the page colour behind the status bar, and viewport-fit=cover so the notch insets above apply.
+APP_META = json.dumps({"title": TITLE, "color": P["bg"]})
+with st.container(key="headtags"):
+    st.html("""<script>(function(){const m=""" + APP_META + """,h=document.head;
+function set(tag,key,val,attrs){let e=h.querySelector(tag+'['+key+'="'+val+'"]');if(!e){e=document.createElement(tag);e.setAttribute(key,val);h.appendChild(e);}
+for(const k in attrs)e.setAttribute(k,attrs[k]);}
+const root=location.origin+location.pathname.replace(/[^/]*$/,'');
+set('link','rel','apple-touch-icon',{href:root+'app/static/icon-180.png'});
+set('meta','name','apple-mobile-web-app-capable',{content:'yes'});set('meta','name','mobile-web-app-capable',{content:'yes'});
+set('meta','name','apple-mobile-web-app-title',{content:m.title});set('meta','name','application-name',{content:m.title});
+set('meta','name','apple-mobile-web-app-status-bar-style',{content:'black-translucent'});set('meta','name','theme-color',{content:m.color});
+set('link','rel','manifest',{href:'data:application/manifest+json,'+encodeURIComponent(JSON.stringify({name:m.title,short_name:m.title,
+ display:'standalone',start_url:root,background_color:m.color,theme_color:m.color,
+ icons:[{src:root+'app/static/icon-512.png',sizes:'512x512',type:'image/png'},{src:root+'app/static/icon-180.png',sizes:'180x180',type:'image/png'}]}))});
+const v=h.querySelector('meta[name="viewport"]');if(v&&!/viewport-fit/.test(v.content))v.content+=', viewport-fit=cover';})();</script>""",
+            unsafe_allow_javascript=True)
 
 
 # ---- sidebar helpers (session state) -----------------------------------------------------------------------------------

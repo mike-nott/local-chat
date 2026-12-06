@@ -80,6 +80,16 @@ needed. If you move the folder, run `install.sh` again so the service points at 
 To try it without installing: `pip install -r requirements.txt` (or `uv tool install --with requests --with watchdog
 streamlit`), then `bash run.sh`, which serves `http://127.0.0.1:8501/` on this machine only.
 
+## On a phone
+
+Open the box's tailnet address in Safari on an iPhone (with the Tailscale app on). On a narrow screen the sidebar
+starts closed, so you land on the chat; tap » for it. Text boxes use 16 px type so iOS doesn't zoom, and buttons,
+switches and bins are about 40 px to tap.
+
+**Add to Home Screen** (Safari's Share menu) makes it an app: the Local Chat icon (`static/`, served by Streamlit at
+`/app/static/`), named after the box, opening full screen with no browser bars and clear of the notch and home bar.
+Add each box separately and each gets its own icon and name.
+
 ## How it finds servers
 
 Every 30 seconds it lists the TCP ports something on the box is listening on (Linux: `/proc/net/tcp`; macOS: `lsof`
@@ -182,7 +192,8 @@ listens on `127.0.0.1` and is published on your tailnet only.
 | file | purpose |
 |---|---|
 | `app.py` | the whole app |
-| `.streamlit/config.toml` | Streamlit's base theme: Everforest dark, so the first paint is dark |
+| `.streamlit/config.toml` | Streamlit's base theme (Everforest dark, so the first paint is dark) and static file serving |
+| `static/` | the app icon: `icon.svg`, and the 180 px and 512 px PNGs phones use |
 | `local-chat.service` | systemd unit template, rendered by `install.sh` |
 | `local-chat.plist` | macOS launch agent template, rendered by `install.sh` |
 | `install.sh` / `run.sh` | service install / quick start |

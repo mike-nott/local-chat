@@ -7,3 +7,5 @@ backgroundColor = "#2D353B"
 secondaryBackgroundColor = "#232A2E"
 textColor = "#D3C6AA"
 font = "sans serif"
+[server]
+enableStaticServing = true      # serves static/ (the home-screen icon) at /app/static/
