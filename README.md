@@ -25,7 +25,7 @@ reasoning passback, cache-hit %, tools) light up when it recognises the engine.
 - Optional tool calling against any number of MCP servers ([web-mcp](https://github.com/mike-nott/web-mcp) for the
   web, [comfy-mcp](https://github.com/mike-nott/comfy-mcp) for image and video generation); one sidebar toggle each, all off by default.
   Images a tool returns show as previews, and comfy-mcp's full-size results arrive as a Download button in the browser
-- Several servers in one instance with a sidebar picker; light and dark; a status dot that says whether the server is up
+- Several servers in one instance with a sidebar picker, and a model picker when a server serves more than one model; light and dark; a status dot that says whether the server is up
 - Zero persistence: conversation lives in the browser session only. Refresh to start over
 
 ## Quick start

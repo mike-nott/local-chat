@@ -107,6 +107,7 @@ st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial
 ss = st.session_state
 ss.setdefault("msgs", []); ss.setdefault("effort", None); ss.setdefault("temperature", 1.0); ss.setdefault("top_p", 0.95)   # effort: set per profile below
 ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", False); ss.setdefault("server", SERVERS[0]["name"]); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
+ss.setdefault("model_pick", {})                                   # server name → chosen model id
 ss.setdefault("mode", "dark" if st.query_params.get("dark") else "light")
 
 LIGHT = dict(bg="#ffffff", side="#f7f7f8", text="#1f1f1f", muted="#8a8a8a", bubble="#f0f0f0", input="#ffffff", border="#e4e4e7", accent="#3f3f46", accent_fg="#ffffff", card="#ffffff", ctl="#9a9a9a")
@@ -169,21 +170,21 @@ code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCod
 </style>""", unsafe_allow_html=True)
 
 @st.cache_data(ttl=30)
-def model_info(base):
-    """The first /v1/models entry. Re-read every 30 s, so a box that swaps engines is picked up without a restart."""
-    return requests.get(f"{base}/v1/models", timeout=5).json()["data"][0]
+def model_list(base):
+    """The /v1/models entries. Re-read every 30 s, so a box that swaps engines or models is picked up without a restart."""
+    return requests.get(f"{base}/v1/models", timeout=5).json()["data"] or [{}]
 
 def probe(base):
-    """(state, model info). state: ready | starting | offline. Decided from HOW the request fails, not just that it failed:
+    """(state, model entries). state: ready | starting | offline. Decided from HOW the request fails, not just that it failed:
     a refused connection means the host answers but nothing listens on the port yet (vLLM only opens it after the
     engine has loaded, ~6 min on a Spark); a timeout / no route / DNS failure means the box itself is unreachable;
     an HTTP error or a read timeout means the process is up but not serving yet."""
     try:
-        return "ready", model_info(base)
+        return "ready", model_list(base)
     except requests.exceptions.ConnectionError as e:
-        return ("starting", {}) if "refused" in str(e).lower() else ("offline", {})
+        return ("starting", [{}]) if "refused" in str(e).lower() else ("offline", [{}])
     except Exception:
-        return "starting", {}
+        return "starting", [{}]
 
 def engine_of(srv, info):
     """servers.toml engine wins (a misspelt one is ignored); otherwise what /v1/models says (owned_by), else plain OpenAI API."""
@@ -218,13 +219,20 @@ def cache_counters(base, engine):
 
 with st.sidebar:
     SRV = next(x for x in SERVERS if x["name"] == ss.server); BASE = SRV["base_url"].rstrip("/")
-    state, INFO = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]; MODEL = INFO.get("id")
+    state, MODELS = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]
+    ids = [x.get("id") for x in MODELS if x.get("id")]                  # a server can serve several models: one is picked per server
+    if ss.model_pick.get(ss.server) not in ids: ss.model_pick[ss.server] = ids[0] if ids else None
+    MODEL = ss.model_pick[ss.server]; INFO = next((x for x in MODELS if x.get("id") == MODEL), {})
     ENGINE = engine_of(SRV, INFO); prof_name, PROF = thinking_profile(SRV, INFO, MODEL, ENGINE)
     st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{TITLE}</div>', unsafe_allow_html=True)
     if len(SERVERS) > 1:
         pick = st.selectbox("Server", [x["name"] for x in SERVERS], index=[x["name"] for x in SERVERS].index(ss.server), label_visibility="collapsed")
         if pick != ss.server: ss.server = pick; ss.msgs = []; st.rerun()
-    st.markdown(f'<div class="model">{f"{MODEL} · {ENGINES[ENGINE]["label"]}" if MODEL else label}</div>', unsafe_allow_html=True)
+    if len(ids) > 1:
+        mpick = st.selectbox("Model", ids, index=ids.index(MODEL), key=f"model_{ss.server}", label_visibility="collapsed")
+        if mpick != MODEL: ss.model_pick[ss.server] = mpick; ss.msgs = []; st.rerun()
+    shown = ENGINES[ENGINE]["label"] if len(ids) > 1 else f"{MODEL} · {ENGINES[ENGINE]['label']}" if MODEL else label   # the dropdown already names the model
+    st.markdown(f'<div class="model">{shown}</div>', unsafe_allow_html=True)
     if not ok:                                    # keep polling so the page turns green by itself when the server comes up
         st.caption("checking again in 10 s")
         time.sleep(10); st.rerun()
