@@ -219,10 +219,8 @@ listens on `127.0.0.1` and is published on your tailnet only.
 
 ## Version
 
-The bottom of the sidebar shows which copy a box runs, e.g. `v1.0 · 85e9bca · 6 Dec 2026`: the version in
-`app.py` (`VERSION`, bumped for notable changes and tagged `v1.0` etc. on GitHub), then the commit and its date from the
-box's own clone, so it stays exact after every `git pull`. The version is also what Local Chat sends MCP servers as
-its client version.
+`VERSION` in `app.py` (bumped for notable changes, tagged `v1.1` etc. on GitHub); on a box, `git -C ~/local-chat
+describe --tags` says which it runs. It is also what Local Chat sends MCP servers as its client version.
 
 ## Notes
 

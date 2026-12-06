@@ -57,16 +57,6 @@ def machine_title():
         except Exception: pass
     return tidy_name(name or socket.gethostname().split(".")[0]) or "Local Chat"
 
-@st.cache_data(ttl=60, show_spinner=False)
-def build_info():
-    """'v1.0 · 85e9bca · 6 Dec': the version, plus the commit and its date when this copy is a git clone (git pull
-    updates them; re-read every minute so a pull shows without a restart)."""
-    def git(*a):
-        try: return subprocess.run(["git", "-C", HERE, *a], capture_output=True, text=True, timeout=3).stdout.strip()
-        except Exception: return ""
-    commit, when = git("rev-parse", "--short", "HEAD"), git("log", "-1", "--format=%cd", "--date=format:%-d %b %Y")
-    return " · ".join(x for x in (f"v{VERSION}", commit, when) if x)
-
 def mcp_name(server_name):
     """comfy-mcp or comfy → Comfy-MCP."""
     words = [w for w in re.split(r"[-_\s]+", server_name or "") if w]
@@ -408,8 +398,9 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 {MD} p {{line-height: 1.65; font-size: 0.98rem;}}
 /* sidebar */
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
-[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem 1.2rem; height: 100%; margin-top: -2.4rem;}}
-[data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column; min-height: calc(100vh - 6.2rem);}}
+[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem 1.2rem; height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
+[data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column;   /* the light/dark switch sits at the bottom */
+  min-height: calc(100dvh - 6.2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));}}  /* dvh: the height iOS shows, toolbars and all */
 .brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
   gap: 0.55rem; margin-top: -0.2rem;}}
 .brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
@@ -467,7 +458,6 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
   font-size: 0.82rem !important; font-weight: 500;}}
 .turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
 .turnnote {{color: {P['warn']}; font-size: 0.72rem; margin-top: -0.3rem;}}
-.version {{color: {P['muted']}; font-size: 0.66rem; margin-top: 0.2rem; opacity: 0.8;}}
 .hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
 .loading {{display: flex; align-items: center; justify-content: center; gap: 0.7rem; margin-top: 26vh; color: {P['muted']}; font-size: 0.9rem;}}
 .loading .ring {{width: 1.1rem; height: 1.1rem; border-radius: 50%; border: 2px solid {P['border']}; border-top-color: {P['ctl']};
@@ -669,7 +659,6 @@ with st.sidebar:
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl", label_visibility="collapsed",
                                 format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:")
     if mode and mode != ss.mode: ss.mode = mode; st.rerun()
-    st.markdown(f'<div class="version">{build_info()}</div>', unsafe_allow_html=True)   # which copy this box runs
 
 
 # ---- conversation ------------------------------------------------------------------------------------------------------

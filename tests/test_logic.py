@@ -16,7 +16,6 @@ def test_names():
     assert t("dgx_spark") == "Dgx Spark" and t("") == ""
     m = app["mcp_name"]
     assert m("comfy") == "Comfy-MCP" and m("comfy-mcp") == "Comfy-MCP" and m("fleet_mcp") == "Fleet-MCP" and m(None) == "MCP"
-    b = app["build_info"](); assert b.startswith(f"v{app['VERSION']}"), b          # version, then commit and date in a clone
 
 def test_settings_round_trip():
     mcps = [{"name": "Comfy-MCP", "url": "http://127.0.0.1:8765/mcp", "token": 'a"b\\c', "timeout": 300,
