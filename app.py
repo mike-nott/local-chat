@@ -214,6 +214,17 @@ def thinking_profile(base, info, model, engine):
     name = next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
     return name, PROFILES[name]
 
+DEFAULT = "Default"                           # a sampling setting left to the engine (the model's recommended value)
+TOKEN_STEPS = [1024, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+
+def token_steps(context):
+    """Max tokens positions: Default, then powers up to the model's context length (32K when the server doesn't say)."""
+    return [DEFAULT] + [n for n in TOKEN_STEPS if n <= (context or 32768)]
+
+def sampling_params(max_tokens, temperature, top_p):
+    """Only the settings moved off Default go on the request; the engine fills in the rest from the model's own defaults."""
+    return {k: v for k, v in (("max_tokens", max_tokens), ("temperature", temperature), ("top_p", top_p)) if v != DEFAULT}
+
 def cache_counters(base, engine):
     """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
     h = q = 0.0
@@ -321,7 +332,7 @@ def backend_servers(cli, fresh=False):
 TITLE = machine_title()
 st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 ss = st.session_state
-for k, v in dict(msgs=[], effort=None, temperature=1.0, top_p=0.95, max_tokens=4096, show_meta=True, thinking=True, system="",
+for k, v in dict(msgs=[], effort=None, temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, show_meta=True, thinking=True, system="",
                  raw=False, mcp_on={}, mcp_pool={}, model=None, mode="light" if st.query_params.get("light") else "dark").items():
     ss.setdefault(k, v)            # effort: set per model below; model: chosen model id, when the box serves several
 SAVED_MCP = load_settings()
@@ -496,9 +507,16 @@ with st.sidebar:
 
     with st.expander("Settings", key="settings_box"):
         ss.system = st.text_area("System prompt", ss.system, height=110)
-        ss.max_tokens = st.select_slider("Max tokens", [1024, 4096, 8192, 16384, 32768], value=ss.max_tokens)
-        ss.temperature = st.slider("Temperature", 0.0, 1.5, ss.temperature, 0.05)
-        ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
+        # Default: not sent, so the engine uses the model's recommended value. Max tokens stops at the model's context length.
+        tok_opts = token_steps(INFO.get("max_model_len") or INFO.get("context_length"))
+        ss.max_tokens = st.select_slider("Max tokens", tok_opts, value=ss.max_tokens if ss.max_tokens in tok_opts else DEFAULT,
+                                         format_func=lambda v: v if v == DEFAULT else f"{v // 1048576}M" if v >= 1048576 else f"{v // 1024}K")
+        temps = [DEFAULT] + [round(i * 0.05, 2) for i in range(31)]
+        ss.temperature = st.select_slider("Temperature", temps, value=ss.temperature if ss.temperature in temps else DEFAULT,
+                                          format_func=lambda v: v if v == DEFAULT else f"{v:.2f}")
+        top_ps = [DEFAULT] + [round(0.1 + i * 0.05, 2) for i in range(19)]
+        ss.top_p = st.select_slider("Top-p", top_ps, value=ss.top_p if ss.top_p in top_ps else DEFAULT,
+                                    format_func=lambda v: v if v == DEFAULT else f"{v:.2f}")
         ss.show_meta = st.toggle("Show timing details", ss.show_meta)
         ss.raw = st.toggle("Raw view", ss.raw)
 
@@ -726,8 +744,8 @@ if sub:
         tools_slot = st.empty(); think_slot = st.empty(); cslot = st.empty()
         try:
             for rnd in range(MAX_TOOL_ROUNDS + 1):
-                body = {"model": MODEL, "messages": build_wire(pending), "temperature": ss.temperature, "top_p": ss.top_p,
-                        "max_tokens": ss.max_tokens, "stream": True, "stream_options": {"include_usage": True}, **think,
+                body = {"model": MODEL, "messages": build_wire(pending), **sampling_params(ss.max_tokens, ss.temperature, ss.top_p),
+                        "stream": True, "stream_options": {"include_usage": True}, **think,
                         **({"tools": tools, "tool_choice": "auto"} if tools and rnd < MAX_TOOL_ROUNDS else {})}
                 with think_slot.container(): rslot = st.expander("Thinking…", expanded=False).empty()
                 rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, pending, stats, rslot, cslot)

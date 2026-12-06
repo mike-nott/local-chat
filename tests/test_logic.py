@@ -64,6 +64,14 @@ def test_thinking_profile_without_rendering():
     assert tp("x", {}, "neroued/Qwen4-35B-A3B-NInfer", "ninfer")[0] == "qwen4"      # NInfer can't render: family match
     assert tp("x", {}, "anything", "openai") == ("generic", app["PROFILES"]["generic"])
 
+def test_sampling_defaults():
+    sp, D = app["sampling_params"], app["DEFAULT"]
+    assert sp(D, D, D) == {}
+    assert sp(8192, D, 0.9) == {"max_tokens": 8192, "top_p": 0.9}
+    assert sp(D, 0.0, D) == {"temperature": 0.0}                       # 0.0 is a real value, not "unset"
+    ts = app["token_steps"]
+    assert ts(262144)[-1] == 262144 and ts(16384) == [D, 1024, 4096, 8192, 16384] and ts(None)[-1] == 32768
+
 # ---- stand-in servers ---------------------------------------------------------------------------------------------------
 def serve(handler):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler); threading.Thread(target=srv.serve_forever, daemon=True).start()

@@ -24,7 +24,10 @@ than a full platform.
   NInfer can't show its prompt, so its models are matched by family on the model id
 - Streaming replies with a stop button in the composer, "Thought for Ns" expander for reasoning models
 - Image attachments (＋ in the composer) for vision models
-- Max tokens, temperature, top-p, optional system prompt
+- Max tokens, temperature and top-p start at **Default**: they're left off the request, so each engine uses the
+  model's own recommended values (NInfer switches Qwen4 between its thinking and non-thinking presets; vLLM uses the
+  model's generation config). Move a slider to send a value; Max tokens goes up to the model's context length.
+  Optional system prompt
 - Timing line per reply: time to first token, tok/s, prefix-cache hit % (from the reply's `cached_tokens`, or vLLM's
   `/metrics` when the reply doesn't carry them)
 - Raw view: the exact request JSON and response summary under each reply
