@@ -511,7 +511,7 @@ def draw_backends(m, cli, where):
 
 # ---- sidebar -----------------------------------------------------------------------------------------------------------
 hello = st.empty()                                # a spinner while the box is scanned and the MCP servers connect, then the welcome
-hello.markdown('<div class="loading"><span class="ring"></span>Finding models and tools…</div>', unsafe_allow_html=True)
+hello.markdown('<div class="loading"><span class="ring"></span>Loading…</div>', unsafe_allow_html=True)
 
 with st.sidebar:
     LLMS, FOUND_MCP = scan()
