@@ -3,7 +3,7 @@
 # Nothing to configure: it names itself after the machine, finds the inference servers and MCP servers listening on
 # this box, and asks each model what thinking levels it takes. The one file it writes is settings.toml, and only
 # when you add an MCP server or its token in the sidebar. Conversations stay in the browser session.
-import base64, json, os, re, socket, subprocess, sys, time, tomllib, urllib.parse, requests, streamlit as st
+import base64, json, os, re, socket, subprocess, sys, threading, time, tomllib, urllib.parse, requests, streamlit as st
 import streamlit.components.v1 as components
 from concurrent.futures import ThreadPoolExecutor
 
@@ -255,23 +255,51 @@ def openai_tools(mcp_tools):
     return [{"type": "function", "function": {"name": t["name"], "description": t.get("description", "")[:1200],
              "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}} for t in mcp_tools]
 
-def mcp_client(m):
-    """This browser session's client for one MCP server, connected and with its tool list, made once and kept."""
-    cli = ss.mcp_pool.get(m["url"])
-    if cli is None: cli = ss.mcp_pool[m["url"]] = MCP(m["url"], m.get("token"), int(m.get("timeout", 300)))
-    if not hasattr(cli, "listed"):
-        cli.listed = openai_tools(cli.tools())
-        cli.switcher = {"server_status", "use_server"} <= {t["function"]["name"] for t in cli.listed}   # comfy-mcp: several back-end servers
+def mcp_connect(m):
+    """A new client for one MCP server, connected and with its tool list. Touches no session state, so it can run in a thread."""
+    cli = MCP(m["url"], m.get("token"), int(m.get("timeout", 300)))
+    cli.listed = openai_tools(cli.tools())
+    cli.switcher = {"server_status", "use_server"} <= {t["function"]["name"] for t in cli.listed}   # comfy-mcp: several back-end servers
     return cli
 
+def mcp_client(m):
+    """This browser session's client for one MCP server, made once and kept."""
+    if m["url"] not in ss.mcp_pool: ss.mcp_pool[m["url"]] = mcp_connect(m)
+    return ss.mcp_pool[m["url"]]
+
+def backend_refresh(cli):
+    """Re-read server_status. Touches no session state, so it can run in a thread."""
+    txt, _, _ = cli.call("server_status", {})
+    try: cli.status = json.loads(txt)
+    except Exception: cli.status = None
+    cli.status_at, cli.refreshing = time.time(), False
+
 def backend_servers(cli, fresh=False):
-    """server_status of an MCP server that can switch back ends, re-read at most every 30 s. → dict or None."""
-    if fresh or time.time() - getattr(cli, "status_at", 0) > 30:
-        txt, _, _ = cli.call("server_status", {})
-        try: cli.status = json.loads(txt)
-        except Exception: cli.status = None
-        cli.status_at = time.time()
-    return cli.status
+    """server_status of an MCP server that can switch back ends. It can be slow (comfy-mcp waits on offline ComfyUI
+    servers), so after the first read a stale copy is shown while a thread refreshes it every 30 s. None = not read yet."""
+    if fresh: backend_refresh(cli)
+    elif getattr(cli, "status_at", None) and time.time() - cli.status_at > 30 and not getattr(cli, "refreshing", False):
+        cli.refreshing = True; threading.Thread(target=backend_refresh, args=(cli,), daemon=True).start()
+    return getattr(cli, "status", None)
+
+def draw_backends(m, cli, slot):
+    """The back-end dropdown under one MCP toggle."""
+    backs = {b["id"]: b for b in (cli.status or {}).get("servers", []) if b.get("id")}
+    if len(backs) < 2: return
+    with slot.container():
+        cur = next((i for i, b in backs.items() if b.get("current")), next(iter(backs)))
+        key = f"mcpsrv_{m['url']}"
+        if ss.get(key) not in backs: ss[key] = cur
+        pick = st.selectbox(f"{m['name']} server", list(backs), key=key, label_visibility="collapsed",
+                            format_func=lambda i: backs[i]["name"] + ("" if backs[i].get("reachable") else " (offline)"))
+        if pick != cur:
+            cli.call("use_server", {"server": pick})
+            now = next((b for b in (backend_servers(cli, fresh=True) or {}).get("servers", []) if b.get("current")), {})
+            if now.get("id") != pick:              # it didn't answer: nothing changed, put the dropdown back
+                ss.mcp_note = f"{backs[pick]['name']} isn't answering; still using {now.get('name', backs[cur]['name'])}."
+                ss.pop(key, None)                  # re-set from server_status on the rerun
+            st.rerun()
+        if ss.get("mcp_note"): st.caption(ss.pop("mcp_note"))
 
 def elide(body):
     """Request JSON for the raw view: base64 images shortened."""
@@ -409,30 +437,27 @@ with st.sidebar:
     is_local = lambda u: urllib.parse.urlsplit(u).hostname in ("127.0.0.1", "localhost", "::1")
     MCP_LIST = [m for m in SAVED_MCP] + [{"name": f["name"], "url": u} for u, f in found.items() if not f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
     locked = [u for u, f in found.items() if f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
-    for m in MCP_LIST:
+    slots = {}
+    for m in MCP_LIST:                            # every toggle first, so none waits on a connection
         why = ("Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
                None if ENGINES[ENGINE]["passback"] else "Tools need a recognised engine (vLLM, Splash, NInfer, llama-server)")
         if why: ss.mcp_on[m["url"]] = False
         ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
-        if ss.mcp_on[m["url"]]:                   # a server with several back ends (comfy-mcp's ComfyUI servers): pick one here
-            try: cli = mcp_client(m)
-            except Exception: cli = None                  # the send path reports it
-            stat = backend_servers(cli) if cli is not None and cli.switcher else None
-            backs = {b["id"]: b for b in (stat or {}).get("servers", []) if b.get("id")}
-            if len(backs) > 1:
-                cur = next((i for i, b in backs.items() if b.get("current")), next(iter(backs)))
-                key = f"mcpsrv_{m['url']}"
-                if ss.get(key) not in backs: ss[key] = cur
-                pick = st.selectbox(f"{m['name']} server", list(backs), key=key, label_visibility="collapsed",
-                                    format_func=lambda i: backs[i]["name"] + ("" if backs[i].get("reachable") else " (offline)"))
-                if pick != cur:
-                    cli.call("use_server", {"server": pick})
-                    now = next((b for b in (backend_servers(cli, fresh=True) or {}).get("servers", []) if b.get("current")), {})
-                    if now.get("id") != pick:              # it didn't answer: nothing changed, put the dropdown back
-                        ss.mcp_note = f"{backs[pick]['name']} isn't answering; still using {now.get('name', backs[cur]['name'])}."
-                        ss.pop(key, None)                  # re-set from server_status on the rerun
-                    st.rerun()
-                if ss.get("mcp_note"): st.caption(ss.pop("mcp_note"))
+        slots[m["url"]] = st.empty()
+    todo = [m for m in MCP_LIST if ss.mcp_on[m["url"]] and m["url"] not in ss.mcp_pool]
+    if todo:                                      # connect the enabled ones side by side; a failure is reported when sending
+        def attempt(m):
+            try: return m["url"], mcp_connect(m)
+            except Exception: return m["url"], None
+        with ThreadPoolExecutor(8) as ex:
+            for url, cli in ex.map(attempt, todo):
+                if cli is not None: ss.mcp_pool[url] = cli
+    BACKEND_LATER = []                            # back-end dropdowns not read yet: filled in after the page is drawn
+    for m in MCP_LIST:
+        cli = ss.mcp_pool.get(m["url"]) if ss.mcp_on[m["url"]] else None
+        if cli is None or not cli.switcher: continue
+        if backend_servers(cli) is None: BACKEND_LATER.append((m, cli)); continue
+        draw_backends(m, cli, slots[m["url"]])
     with st.expander("MCP servers" + (f" · {len(locked)} found" if locked else ""), expanded=bool(locked)):
         for u in locked:
             port = urllib.parse.urlsplit(u).port
@@ -502,6 +527,8 @@ for m in ss.msgs:
                 st.code(json.dumps(m["raw"]["request"], indent=1)[:12000], language="json"); st.code(json.dumps(m["raw"]["response"], indent=1)[:3000], language="json")
 
 sub = st.chat_input(f"Message {TITLE}…", accept_file="multiple", file_type=["png", "jpg", "jpeg", "webp"])
+for m, cli in BACKEND_LATER:                      # the page is up; now the slow first read of each back-end list
+    backend_servers(cli, fresh=True); draw_backends(m, cli, slots[m["url"]])
 if sub:
     hello.empty()
     text, files = (sub.text, sub.files) if hasattr(sub, "text") else (sub, [])
