@@ -136,10 +136,18 @@ server that doesn't answer changes nothing and says so.
 Every toggle starts on. A saved local server that isn't running is greyed out, and all of them are when the engine
 is not recognised. Turn on as many as you like: their tools are merged into one list and passed as OpenAI `tools`
 with `tool_choice: auto`; if two servers export the same tool name, the one higher in the sidebar wins. Streamed tool
-calls go back over MCP Streamable HTTP as `role: tool` messages, up to 10 rounds (a video render polls `wait_for_job`
-over several of them). Each tool result is cut to 12,000 characters before it goes back to the model, as prompt
-processing is the slow part on small boxes. Every call, its arguments and its result sit in one collapsed
-**Tools · N calls** row above the reply.
+calls go back over MCP Streamable HTTP as `role: tool` messages. Every call, its arguments and its result sit in one
+collapsed **Tools · N calls** row above the reply.
+
+Two settings at the top of **Tools** set the limits:
+
+- **Tool rounds** (1–30, default 10): rounds of tool calls one reply may take; a video render polls `wait_for_job` over
+  several. After the last, the model gets one more turn with the tools still listed but `tool_choice: none` and a note
+  to answer from what it has, so it ends with an answer rather than a half-made call. If a model writes a tool call as
+  plain text anyway, it is removed from the answer and a note says the limit was reached.
+- **Tool result size** (4K–96K characters, default 12K): how much of each tool result the model sees, as prompt
+  processing is the slow part on small boxes. A tool that takes `max_chars` (web-mcp's `fetch_page`) is asked for no
+  more than this, so it trims cleanly; anything longer is cut with a note that asking again returns the same.
 
 Tool results that carry images — a [comfy-mcp](https://github.com/mike-nott/comfy-mcp) render, say — show up as
 previews under that row. They are displayed, not sent back to the model: the model gets the text part, which for

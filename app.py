@@ -33,9 +33,11 @@ OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "sglang": "s
 RENDERS = ("vllm", "sglang", "llama-server")  # engines that show the prompt a request would build (level detection)
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]          # the OpenAI effort names, lowest first
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
-MAX_TOOL_ROUNDS = 10                          # a video render polls wait_for_job across several rounds
-TOOL_RESULT_MAX_CHARS = 12000                 # cap what goes back to the model: prompt processing is the slow part on small boxes
-TOOL_ARG_DEFAULTS = {"fetch_page": {"max_chars": 10000}}               # per-tool defaults; a saved MCP's tool_defaults adds to these
+TOOL_ROUNDS = list(range(1, 31))              # Tools → Tool rounds: rounds of tool calls one reply may take (a video render polls
+TOOL_ROUNDS_DEFAULT = 10                      # wait_for_job across several); the round after the last answers without tools
+TOOL_CHARS = [4000, 8000, 12000, 24000, 48000, 96000]                  # Tools → Tool result size: what of one result goes back to the
+TOOL_CHARS_DEFAULT = 12000                    # model. Prompt processing is the slow part on small boxes, so bigger costs time
+LIMIT_NOTE = "Tool limit reached: answer now from what you have, without calling any more tools."
 STATUS_TIMEOUT = 15                           # seconds for an MCP server's server_status (comfy-mcp checks every ComfyUI server)
 
 
@@ -233,6 +235,26 @@ def sampling_params(max_tokens, temperature, top_p):
     """Only the settings moved off Default go on the request; the engine fills in the rest from the model's own defaults."""
     return {k: v for k, v in (("max_tokens", max_tokens), ("temperature", temperature), ("top_p", top_p)) if v != DEFAULT}
 
+def cut_result(text, limit):
+    """A tool result as the model gets it: at most `limit` characters, with a note that asking again won't return more."""
+    if not text or len(text) <= limit: return text
+    return (text[:limit] + f"\n\n[Cut to {limit} of {len(text)} characters by Local Chat. Asking again returns the same cut;"
+            " work with this, or ask for a narrower part.]")
+
+def fit_args(args, schema, limit):
+    """A tool that takes max_chars gets at most the result size, so the server trims cleanly instead of Local Chat cutting."""
+    if "max_chars" in ((schema or {}).get("properties") or {}):
+        try: args["max_chars"] = min(int(args.get("max_chars", limit)), limit)
+        except (TypeError, ValueError): args["max_chars"] = limit
+    return args
+
+TOOL_MARKUP = re.compile(r"<tool_call>.*?(?:</tool_call>|\Z)|<｜DSML｜\s*calls>.*?(?:</｜DSML｜\s*calls>|\Z)", re.S)
+
+def strip_tool_markup(text):
+    """A tool call the model wrote as plain text (it had no tools left) is not an answer: → (text without it, whether any)."""
+    clean = TOOL_MARKUP.sub("", text or "")
+    return clean.strip() if clean != (text or "") else (text or ""), clean != (text or "")
+
 def cache_counters(base, engine):
     """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
     h = q = 0.0
@@ -340,7 +362,8 @@ def backend_servers(cli, fresh=False):
 TITLE = machine_title()
 st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 ss = st.session_state
-for k, v in dict(msgs=[], temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, show_meta=True, thinking=True, system="",
+for k, v in dict(msgs=[], temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, tool_rounds=TOOL_ROUNDS_DEFAULT,
+                 tool_chars=TOOL_CHARS_DEFAULT, show_meta=True, thinking=True, system="",
                  raw=False, mcp_on={}, mcp_pool={}, model=None, mode="light" if st.query_params.get("light") else "dark").items():
     ss.setdefault(k, v)            # model: chosen model id, when the box serves several
 SAVED_MCP = load_settings()
@@ -543,6 +566,10 @@ with st.sidebar:
     head = "Tools" + (f" · {n_on} on" if MCP_LIST else "") + (f" · {len(locked)} found" if locked else "")
     slots = {}
     with st.expander(head, key="tools_box", expanded=bool(locked)):
+        ss.tool_rounds = st.select_slider("Tool rounds", TOOL_ROUNDS, value=ss.tool_rounds,
+                                          help="Rounds of tool calls one reply may take; then it answers from what it has")
+        ss.tool_chars = st.select_slider("Tool result size", TOOL_CHARS, value=ss.tool_chars, format_func=lambda v: f"{v // 1000}K",
+                                         help="Characters of each tool result the model sees. Bigger means fewer repeat calls but slower replies")
         for u in locked:
             tok = st.text_input(f"MCP server found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
             if st.button("Save", key=f"save_{u}", disabled=not tok):
@@ -713,7 +740,7 @@ s.style.left=(r.left+r.width/2-17)+'px';s.style.top=(r.top+r.height/2-17)+'px';s
 place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);})();</script>""", unsafe_allow_javascript=True)
 
 def gather_tools():
-    """Every enabled MCP server's tools in one list, and a map from tool name to (client, argument defaults)."""
+    """Every enabled MCP server's tools in one list, and a map from tool name to (client, argument defaults, schema)."""
     tools, dispatch = [], {}
     for m in MCP_LIST:
         if not ss.mcp_on.get(m["url"]): continue
@@ -723,7 +750,7 @@ def gather_tools():
                 name = t["function"]["name"]
                 if cli.switcher and name == "use_server": continue             # the sidebar dropdown chooses the back end, not the model
                 if name in dispatch: continue                                  # the server listed first in the sidebar wins a clash
-                dispatch[name] = (cli, {**TOOL_ARG_DEFAULTS.get(name, {}), **(m.get("tool_defaults") or {}).get(name, {})})
+                dispatch[name] = (cli, (m.get("tool_defaults") or {}).get(name, {}), t["function"]["parameters"])
                 tools.append(t)
         except Exception as e: ss.mcp_pool.pop(m["url"], None); st.warning(f"{m['name']} unavailable: {e}")
     return tools or None, dispatch
@@ -753,26 +780,28 @@ if sub:
         t0 = time.time(); first_any = tfirst_content = usage = body = finish = None; ctxt = rtxt = ""
         tools_slot = st.empty(); think_slot = st.empty(); cslot = st.empty()
         try:
-            for rnd in range(MAX_TOOL_ROUNDS + 1):
-                body = {"model": MODEL, "messages": build_wire(pending), **sampling_params(ss.max_tokens, ss.temperature, ss.top_p),
-                        "stream": True, "stream_options": {"include_usage": True}, **think,
-                        **({"tools": tools, "tool_choice": "auto"} if tools and rnd < MAX_TOOL_ROUNDS else {})}
+            for rnd in range(ss.tool_rounds + 1):
+                last = rnd == ss.tool_rounds                  # tools stay listed so the template and parser stay in tool mode,
+                body = {"model": MODEL, "messages": build_wire(pending) + ([{"role": "user", "content": LIMIT_NOTE}] if tools and last else []),
+                        **sampling_params(ss.max_tokens, ss.temperature, ss.top_p),
+                        "stream": True, "stream_options": {"include_usage": True}, **think,   # but the last round may not call them
+                        **({"tools": tools, "tool_choice": "none" if last else "auto"} if tools else {})}
                 with think_slot.container(): rslot = st.expander("Thinking…", expanded=False).empty()
                 rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, pending, stats, rslot, cslot)
                 first_any = first_any or first; tfirst_content = tfirst_content or tfc
                 pending["reasoning"] = rtxt; pending["content"] = ctxt
-                if not calls: break
+                if not calls or last: break                   # a call the server allowed anyway on the last round is not run
                 round_rec = {"reasoning": rtxt, "thought_label": "Thought", "calls": []}   # run the tool calls, record the round, loop
                 for c in calls:
                     try: args = json.loads(c["args"] or "{}")
                     except Exception: args = {"_raw": c["args"]}
-                    cli, argdef = dispatch.get(c["name"], (None, {}))
+                    cli, argdef, schema = dispatch.get(c["name"], (None, {}, None))
                     for k, v in argdef.items(): args.setdefault(k, v)
+                    args = fit_args(args, schema, ss.tool_chars)
                     round_rec["calls"].append({"id": c["id"], "name": c["name"], "args": args, "result": None})
                     with tools_slot.container(): render_tools(pending["rounds"] + [round_rec], live=True)      # show the call while it runs
                     res, imgs, outs = cli.call(c["name"], args) if cli else (f"tool error: no MCP server offers {c['name']}", [], [])
-                    if res and len(res) > TOOL_RESULT_MAX_CHARS:
-                        res = res[:TOOL_RESULT_MAX_CHARS] + f"\n\n[truncated: {len(res)} chars, showing the first {TOOL_RESULT_MAX_CHARS}]"
+                    res = cut_result(res, ss.tool_chars)
                     round_rec["calls"][-1].update(result=res, images=imgs, files=outs)
                 think_slot.empty(); cslot.empty()
                 pending["rounds"].append(round_rec); pending["reasoning"] = ""; pending["content"] = ""
@@ -780,6 +809,10 @@ if sub:
         except Exception as e:
             if not (pending["content"] or pending["rounds"]): ss.msgs.remove(pending)   # nothing came back: don't leave an empty reply
             stop_slot.empty(); st.error(f"Something went wrong: {e}"); st.stop()
+        ctxt, cut = strip_tool_markup(ctxt)
+        if cut:                                       # the model wanted another tool call it couldn't make
+            ctxt = (ctxt + "\n\n" if ctxt else "") + f"*Stopped at the tool limit ({ss.tool_rounds} rounds). Raise Tools → Tool rounds to let it go further.*"
+            cslot.markdown(ctxt)
         end = time.time(); ct = stats.get("ct", 0)
         thought_s = ((tfirst_content or end) - (first_any or t0)) if rtxt else 0
         label = (f"Thought for {thought_s:.1f}s" if thought_s < 10 else f"Thought for {thought_s:.0f}s") if rtxt else "Thought"

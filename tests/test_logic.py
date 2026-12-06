@@ -74,6 +74,22 @@ def test_sampling_defaults():
     ts = app["token_steps"]
     assert ts(262144)[-1] == 262144 and ts(16384) == [D, 1024, 4096, 8192, 16384] and ts(None)[-1] == 32768
 
+def test_tool_limits():
+    cut, fit, strip = app["cut_result"], app["fit_args"], app["strip_tool_markup"]
+    assert cut("abc", 10) == "abc" and cut(None, 10) is None
+    c = cut("x" * 50, 10); assert c.startswith("x" * 10 + "\n\n[Cut to 10 of 50") and "Asking again returns the same" in c
+    schema = {"properties": {"url": {}, "max_chars": {}}}
+    assert fit({"url": "u", "max_chars": 60000}, schema, 12000)["max_chars"] == 12000     # asked for more than the result size
+    assert fit({"url": "u", "max_chars": 5000}, schema, 12000)["max_chars"] == 5000       # less is kept
+    assert fit({"url": "u"}, schema, 12000)["max_chars"] == 12000                         # missing: the result size
+    assert "max_chars" not in fit({"q": 1}, {"properties": {"q": {}}}, 12000)             # tools without it are left alone
+    raw = "<tool_call> <function=fetch_page> <parameter=url> https://x </parameter> </function> </tool_call>"
+    assert strip(raw) == ("", True)
+    assert strip("Here is the table.\n" + raw) == ("Here is the table.", True)
+    assert strip("Partial <tool_call><function=x>") == ("Partial", True)                  # cut off mid-call
+    assert strip("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"x\">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>") == ("", True)   # DeepSeek's form
+    assert strip("Plain answer, mentions tool_call in words.") == ("Plain answer, mentions tool_call in words.", False)
+
 # ---- stand-in servers ---------------------------------------------------------------------------------------------------
 def serve(handler):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
