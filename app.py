@@ -531,7 +531,7 @@ with st.sidebar:
                     ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
             slots[m["url"]] = (i, st.empty())
         st.caption("Add an MCP server")
-        n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
+        n = st.text_input("Name", key="add_name", placeholder="Example MCP")
         u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
         t = st.text_input("Token", type="password", key="add_token")
         if st.button("Add", key="add_btn", disabled=not (u and t)):
