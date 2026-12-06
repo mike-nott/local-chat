@@ -11,12 +11,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "settings.toml")
 LEGACY_PATH = os.path.join(HERE, "servers.toml")         # before settings.toml: its MCP entries are carried across once
 
-PROFILES = {   # fallback when the server can't show its prompt (NInfer): Thinking levels by model family, matched on the model id
-    "glm":      dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
-    "qwen4":    dict(effort=["low", "high", "xhigh"],   effort_default="high",   thinking_toggle=True),
-    "qwen":     dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),
-    "deepseek": dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=True),
-    "generic":  dict(effort=None,                       effort_default=None,     thinking_toggle=False),
+PROFILES = {   # fallback when the server can't show its prompt (NInfer): Thinking levels by model family, matched on the model id.
+    # The server's default level is unknown here, so none starts selected (effort_default None) and nothing is sent until one is picked.
+    "glm":      dict(effort=["low", "high", "max"],     effort_default=None, thinking_toggle=False),
+    "qwen4":    dict(effort=["low", "high", "xhigh"],   effort_default=None, thinking_toggle=True),
+    "qwen":     dict(effort=["low", "medium", "xhigh"], effort_default=None, thinking_toggle=True),
+    "deepseek": dict(effort=["low", "high", "max"],     effort_default=None, thinking_toggle=True),
+    "generic":  dict(effort=None,                       effort_default=None, thinking_toggle=False),
 }
 # How each engine takes the thinking settings and which field prior reasoning goes back in.
 #   kwargs: chat_template_kwargs {reasoning_effort, enable_thinking}   top: top-level reasoning_effort, "none" = off
@@ -208,7 +209,7 @@ def thinking_profile(base, info, model, engine):
     r = info.get("reasoning") if engine == "splash" else None
     if isinstance(r, dict):
         if r.get("thinks") is False: return "splash", PROFILES["generic"]
-        if r.get("efforts"): return "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
+        if r.get("efforts"): return "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default"), thinking_toggle=True)
     if engine in RENDERS and (p := detect_levels(base, model, engine)): return "detected", p
     m = (model or "").lower()
     name = next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
@@ -332,9 +333,9 @@ def backend_servers(cli, fresh=False):
 TITLE = machine_title()
 st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 ss = st.session_state
-for k, v in dict(msgs=[], effort=None, temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, show_meta=True, thinking=True, system="",
+for k, v in dict(msgs=[], temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, show_meta=True, thinking=True, system="",
                  raw=False, mcp_on={}, mcp_pool={}, model=None, mode="light" if st.query_params.get("light") else "dark").items():
-    ss.setdefault(k, v)            # effort: set per model below; model: chosen model id, when the box serves several
+    ss.setdefault(k, v)            # model: chosen model id, when the box serves several
 SAVED_MCP = load_settings()
 
 # Everforest (github.com/sainnhe/everforest), medium contrast: bg0 page, bg_dim sidebar, bg1 bubbles and code, bg3 borders,
@@ -496,13 +497,14 @@ with st.sidebar:
                             format_func=lambda k: choices[k][1]["id"])
         if pick != ss.model: ss.model = pick; ss.msgs = []; st.rerun()
     else: st.markdown(f'<div class="model">{MODEL}</div>', unsafe_allow_html=True)
+    # Thinking level: the server's own default starts selected when it is known (Splash says, vLLM/SGLang/llama-server
+    # show it), and nothing is selected when it isn't. Either way nothing is sent until a different level is picked;
+    # clicking the selected level again clears it. "Off" = thinking disabled, where the model supports it.
+    EFF_KEY = f"effort_{BASE}|{MODEL}|{prof_name}"                     # one per model: its default applies when it is first shown
     if PROF["effort"]:
-        levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]   # "Off" = thinking disabled, where the model supports it
-        if ss.effort not in levels: ss.effort = PROF["effort_default"]             # levels differ per model
-        eff = st.segmented_control("Thinking level", levels, default=ss.effort, key=f"effort_ctl_{prof_name}_{'_'.join(levels)}",
-                                   format_func=lambda v: EFFORT_LABEL.get(v, v.capitalize()))
-        if eff: ss.effort = eff
-        ss.thinking = ss.effort != "off"
+        levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]
+        st.segmented_control("Thinking level", levels, default=PROF["effort_default"], key=EFF_KEY,
+                             format_func=lambda v: EFFORT_LABEL.get(v, v.capitalize()))
     elif PROF["thinking_toggle"]: ss.thinking = st.toggle("Thinking", ss.thinking)
 
     with st.expander("Settings", key="settings_box"):
@@ -729,7 +731,8 @@ if sub:
     with st.chat_message("user"):
         for f in files: st.image(f.getvalue(), width=260)
         st.markdown(text)
-    level = "off" if PROF["thinking_toggle"] and not ss.thinking else ss.effort if PROF["effort"] else "on" if PROF["thinking_toggle"] else None
+    if PROF["effort"]: level = None if ss.get(EFF_KEY) in (None, PROF["effort_default"]) else ss[EFF_KEY]   # the server's default: send nothing
+    else: level = ("on" if ss.thinking else "off") if PROF["thinking_toggle"] else None
     think = think_params(ENGINE, level, PROF["thinking_toggle"])
     tools, dispatch = gather_tools()
 

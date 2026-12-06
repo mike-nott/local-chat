@@ -21,7 +21,10 @@ than a full platform.
   Clef) is left out
 - A Thinking level control with the levels the model actually takes. Splash models list them; vLLM, SGLang and
   llama-server show the prompt each level builds, and levels that build the same prompt are merged (DeepSeek's `minimal` is `low`).
-  NInfer can't show its prompt, so its models are matched by family on the model id
+  NInfer can't show its prompt, so its models are matched by family on the model id. Where the server's own default
+  level is known (Splash says it; vLLM, SGLang and llama-server show it) it starts selected; where it isn't (NInfer),
+  nothing is. Either way nothing is sent until you pick a different level, so a server started with its own thinking
+  setting keeps it. Click the selected level again to clear it
 - Streaming replies with a stop button in the composer, "Thought for Ns" expander for reasoning models
 - Image attachments (＋ in the composer) for vision models
 - Max tokens, temperature and top-p start at **Default**: they're left off the request, so each engine uses the

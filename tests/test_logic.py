@@ -61,7 +61,9 @@ def test_thinking_profile_without_rendering():
     splash = {"owned_by": "splash", "reasoning": {"thinks": True, "efforts": ["low", "high", "xhigh"], "default": "high"}}
     assert tp("x", splash, "m", "splash") == ("splash", {"effort": ["low", "high", "xhigh"], "effort_default": "high", "thinking_toggle": True})
     assert tp("x", {"reasoning": {"thinks": False}}, "m", "splash")[1]["effort"] is None
-    assert tp("x", {}, "neroued/Qwen4-35B-A3B-NInfer", "ninfer")[0] == "qwen4"      # NInfer can't render: family match
+    name, prof = tp("x", {}, "neroued/Qwen4-35B-A3B-NInfer", "ninfer")               # NInfer can't render: family match,
+    assert name == "qwen4" and prof["effort"] == ["low", "high", "xhigh"] and prof["effort_default"] is None   # default unknown
+    assert tp("x", {"reasoning": {"efforts": ["low", "high"]}}, "m", "splash")[1]["effort_default"] is None     # Splash without a default
     assert tp("x", {}, "anything", "openai") == ("generic", app["PROFILES"]["generic"])
 
 def test_sampling_defaults():
