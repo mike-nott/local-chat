@@ -241,6 +241,24 @@ def openai_tools(mcp_tools):
     return [{"type": "function", "function": {"name": t["name"], "description": t.get("description", "")[:1200],
              "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}} for t in mcp_tools]
 
+def mcp_client(m):
+    """This browser session's client for one MCP server, connected and with its tool list, made once and kept."""
+    cli = ss.mcp_pool.get(m["url"])
+    if cli is None: cli = ss.mcp_pool[m["url"]] = MCP(m["url"], m.get("token"), int(m.get("timeout", 300)))
+    if not hasattr(cli, "listed"):
+        cli.listed = openai_tools(cli.tools())
+        cli.switcher = {"server_status", "use_server"} <= {t["function"]["name"] for t in cli.listed}   # comfy-mcp: several back-end servers
+    return cli
+
+def backend_servers(cli, fresh=False):
+    """server_status of an MCP server that can switch back ends, re-read at most every 30 s. → dict or None."""
+    if fresh or time.time() - getattr(cli, "status_at", 0) > 30:
+        txt, _, _ = cli.call("server_status", {})
+        try: cli.status = json.loads(txt)
+        except Exception: cli.status = None
+        cli.status_at = time.time()
+    return cli.status
+
 def elide(body):
     """Request JSON for the raw view: base64 images shortened."""
     b = json.loads(json.dumps(body))
@@ -382,6 +400,25 @@ with st.sidebar:
                None if ENGINES[ENGINE]["passback"] else "Tools need a recognised engine (vLLM, Splash, NInfer, llama-server)")
         if why: ss.mcp_on[m["url"]] = False
         ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], False), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
+        if ss.mcp_on[m["url"]]:                   # a server with several back ends (comfy-mcp's ComfyUI servers): pick one here
+            try: cli = mcp_client(m)
+            except Exception: cli = None                  # the send path reports it
+            stat = backend_servers(cli) if cli is not None and cli.switcher else None
+            backs = {b["id"]: b for b in (stat or {}).get("servers", []) if b.get("id")}
+            if len(backs) > 1:
+                cur = next((i for i, b in backs.items() if b.get("current")), next(iter(backs)))
+                key = f"mcpsrv_{m['url']}"
+                if ss.get(key) not in backs: ss[key] = cur
+                pick = st.selectbox(f"{m['name']} server", list(backs), key=key, label_visibility="collapsed",
+                                    format_func=lambda i: backs[i]["name"] + ("" if backs[i].get("reachable") else " (offline)"))
+                if pick != cur:
+                    cli.call("use_server", {"server": pick})
+                    now = next((b for b in (backend_servers(cli, fresh=True) or {}).get("servers", []) if b.get("current")), {})
+                    if now.get("id") != pick:              # it didn't answer: nothing changed, put the dropdown back
+                        ss.mcp_note = f"{backs[pick]['name']} isn't answering; still using {now.get('name', backs[cur]['name'])}."
+                        ss.pop(key, None)                  # re-set from server_status on the rerun
+                    st.rerun()
+                if ss.get("mcp_note"): st.caption(ss.pop("mcp_note"))
     with st.expander("MCP servers" + (f" · {len(locked)} found" if locked else ""), expanded=bool(locked)):
         for u in locked:
             port = urllib.parse.urlsplit(u).port
@@ -474,11 +511,10 @@ if sub:
     for m in MCP_LIST:
         if not ss.mcp_on.get(m["url"]): continue
         try:
-            cli = ss.mcp_pool.get(m["url"])
-            if cli is None: cli = ss.mcp_pool[m["url"]] = MCP(m["url"], m.get("token"), int(m.get("timeout", 300)))
-            if not hasattr(cli, "listed"): cli.listed = openai_tools(cli.tools())
+            cli = mcp_client(m)
             for t in cli.listed:
                 name = t["function"]["name"]
+                if cli.switcher and name == "use_server": continue             # the sidebar dropdown chooses the back end, not the model
                 if name in dispatch: continue                                  # the server listed first in the sidebar wins a clash
                 dispatch[name] = (cli, {**TOOL_ARG_DEFAULTS.get(name, {}), **(m.get("tool_defaults") or {}).get(name, {})})
                 tools.append(t)

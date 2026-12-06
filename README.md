@@ -29,7 +29,8 @@ than a full platform.
 - Raw view: the exact request JSON and response summary under each reply
 - Optional tool calling against MCP servers ([web-mcp](https://github.com/mike-nott/web-mcp) for the web,
   [comfy-mcp](https://github.com/mike-nott/comfy-mcp) for image and video generation); one sidebar toggle each, all
-  off by default. Images a tool returns show as previews, and comfy-mcp's full-size results arrive as a Download button
+  off by default, and a dropdown for MCP servers with several back ends (comfy-mcp's ComfyUI servers). Images a tool
+  returns show as previews, and comfy-mcp's full-size results arrive as a Download button
 - Light and dark; a status dot that says whether a server is up
 - Conversations live in the browser session only. Refresh to start over
 
@@ -109,6 +110,12 @@ timeout = 300                  # seconds one tool call may take; default 300
 [mcp.tool_defaults.generate_image]
 steps = 20                     # filled in when the model omits the argument
 ```
+
+An MCP server that can switch between back ends gets a dropdown under its toggle once it is on: with comfy-mcp,
+the ComfyUI servers in its config, marked "(offline)" when they don't answer. It is recognised by offering both
+`server_status` and `use_server`. The choice applies to your browser session only, and the model is not given
+`use_server`, so it can't change the server behind the dropdown; it can still call `server_status`. Picking a
+server that doesn't answer changes nothing and says so.
 
 Every toggle starts off. A saved local server that isn't running is greyed out, and all of them are when the engine
 is not recognised. Turn on as many as you like: their tools are merged into one list and passed as OpenAI `tools`
