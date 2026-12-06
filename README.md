@@ -34,8 +34,11 @@ reasoning passback, cache-hit %, tools) light up when it recognises the engine.
 git clone https://github.com/mike-nott/local-chat ~/local-chat
 cd ~/local-chat
 pip install -r requirements.txt        # or: uv tool install --with requests --with watchdog streamlit
-bash run.sh                            # http://<this-host>:8501 → talks to http://127.0.0.1:8000
+bash run.sh                            # http://<this-host>/ → talks to http://127.0.0.1:8000
 ```
+
+`run.sh` takes port 80, or 8501 when 80 is in use or not allowed (Linux keeps ports below 1024 for root, so
+there it lands on 8501 unless you use `install.sh`). It prints the port it chose. `bash run.sh 9000` picks one.
 
 A server on another host or port: `CHAT_URL=http://192.168.1.10:8080 bash run.sh`, or create `servers.toml` (next
 section). The old `VLLM_URL` still works.
@@ -99,7 +102,7 @@ costs more than it is worth.
 ## Run as a service (port 80)
 
 ```bash
-bash install.sh              # or PORT=8501 bash install.sh
+bash install.sh              # or PORT=9000 bash install.sh
 ```
 
 Installs streamlit (via `uv` if present, else `pip --user`), creates `servers.toml` from the example if missing, renders
@@ -181,7 +184,8 @@ use one, lives in plain text in `servers.toml`, which is git-ignored for that re
   not recognised. "<name> unavailable": bad url or token, or the server is not running.
 - A tool call times out: raise `timeout` on that `[[mcp]]` block. Long renders should be started with a tool that
   returns a job id and polled instead.
-- Port 80 already in use: `PORT=8501 bash install.sh`.
+- Port 80 already in use: `install.sh` and `run.sh` fall back to 8501 by themselves; `PORT=9000 bash install.sh` or
+  `bash run.sh 9000` for another port. A reinstall keeps the port the installed service already uses.
 - Edits to `app.py` not showing: `watchdog` is not installed in the streamlit environment; install it and restart.
 
 ## Notes

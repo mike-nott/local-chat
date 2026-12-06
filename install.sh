@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Install Local Chat as a systemd service on this box.
-#   bash install.sh            # port 80
+#   bash install.sh            # port 80, or 8501 if 80 is taken
 #   PORT=8501 bash install.sh  # any other port
 # Steps: install streamlit (uv if present, else pip --user), create servers.toml from the example if missing,
 # render the unit for this user/dir, then run the sudo part (printed first so you can see it).
 set -e
-DIR=$(cd "$(dirname "$0")" && pwd); PORT=${PORT:-80}; UNIT=local-chat
+DIR=$(cd "$(dirname "$0")" && pwd); UNIT=local-chat
+if [ -z "$PORT" ]; then   # 80, or 8501 if something else holds 80; a reinstall keeps the port the installed service uses
+  for f in /etc/systemd/system/$UNIT.service /etc/systemd/system/vllm-chat.service; do
+    [ -f "$f" ] && PORT=$(grep -o -- '--server.port [0-9]*' "$f" | awk '{print $2}') && break
+  done
+  if [ -z "$PORT" ]; then
+    if ss -Hltn 'sport = :80' 2>/dev/null | grep -q .; then PORT=8501; else PORT=80; fi
+  fi
+fi
 if command -v uv >/dev/null; then
   uv tool install --force --with requests --with watchdog streamlit >/dev/null
   STREAMLIT=$(command -v streamlit || echo "$HOME/.local/bin/streamlit")
