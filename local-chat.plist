@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- macOS launch agent, rendered by install.sh into ~/Library/LaunchAgents (placeholders: __DIR__, __STREAMLIT__,
-     __PORT__, __LOG__). Runs as you, starts at login, restarts if it stops. macOS lets a normal user take port 80. -->
+     __PORT__, __ADDR__, __LOG__). Runs as you, starts at login, restarts if it stops. Listens on 127.0.0.1;
+     install.sh publishes it on the tailnet with Tailscale serve. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -14,7 +15,7 @@
 		<string>--server.port</string>
 		<string>__PORT__</string>
 		<string>--server.address</string>
-		<string>0.0.0.0</string>
+		<string>__ADDR__</string>
 		<string>--server.headless</string>
 		<string>true</string>
 		<string>--browser.gatherUsageStats</string>

@@ -1,5 +1,5 @@
-# Rendered by install.sh (placeholders: __USER__, __DIR__, __STREAMLIT__, __PORT__). Port 80 works without root
-# because of AmbientCapabilities; for ports >= 1024 the capability line is harmless.
+# Rendered by install.sh (placeholders: __USER__, __DIR__, __STREAMLIT__, __PORT__, __ADDR__). Listens on 127.0.0.1;
+# install.sh publishes it on the tailnet with Tailscale serve.
 [Unit]
 Description=Local Chat (Streamlit front-end for local inference servers)
 After=network-online.target
@@ -8,8 +8,7 @@ Wants=network-online.target
 [Service]
 User=__USER__
 WorkingDirectory=__DIR__
-ExecStart=__STREAMLIT__ run app.py --server.port __PORT__ --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart=__STREAMLIT__ run app.py --server.port __PORT__ --server.address __ADDR__ --server.headless true --browser.gatherUsageStats false
 Restart=on-failure
 RestartSec=3
 

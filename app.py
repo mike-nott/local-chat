@@ -36,9 +36,10 @@ ENGINES = {
     "llama-server": dict(label="llama-server", thinking="kwargs", passback="reasoning_content"),
     "splash":       dict(label="Splash",       thinking="top",    passback="reasoning_content"),
     "ninfer":       dict(label="NInfer",       thinking="top",    passback="reasoning_content"),
+    "sglang":       dict(label="SGLang",       thinking="top",    passback="reasoning_content"),
     "openai":       dict(label="OpenAI API",   thinking=None,     passback=None),   # anything else: plain chat, no thinking settings
 }
-OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "llamacpp": "llama-server"}   # /v1/models owned_by → engine
+OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "sglang": "sglang", "llamacpp": "llama-server"}   # /v1/models owned_by → engine
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]          # the OpenAI effort names, lowest first
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
 MAX_TOOL_ROUNDS = 10                          # a video render polls wait_for_job across several rounds
@@ -112,13 +113,17 @@ def listening_ports():
 def silent_ports(): return {}                  # (host, port) → time until which it is skipped: it took a connection, never answered
 
 def look_at(hp):
-    """One port: ('llm', base, [models]) for an OpenAI-style /v1/models, ('mcp', url, (needs_token, name)) for an MCP
-    endpoint, else None. Only reads: a GET, and an MCP initialize where the endpoint is open."""
+    """One port: ('llm', base, [models]) for an OpenAI-style server that takes chat, ('mcp', url, (needs_token, name))
+    for an MCP endpoint, else None. Changes nothing: GETs, an empty chat request that is always refused, and an MCP
+    initialize where the endpoint is open."""
     if silent_ports().get(hp, 0) > time.time(): return None
     base = f"http://{hp[0]}:{hp[1]}"
     try:
         r = requests.get(f"{base}/v1/models", timeout=(0.3, 1.5))
-        if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]: return "llm", base, d["data"]
+        if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]:
+            c = requests.post(f"{base}/v1/chat/completions", json={}, timeout=(0.3, 3))   # an empty request: a chat server
+            if c.status_code not in (404, 405): return "llm", base, d["data"]             # rejects it as incomplete (400/422),
+            return None                                                                  # one without chat (Clef) as unknown
     except requests.exceptions.ReadTimeout: silent_ports()[hp] = time.time() + 600; return None
     except Exception: pass
     try:
@@ -145,27 +150,36 @@ def engine_of(info):
     """What /v1/models says the server is (owned_by), else plain OpenAI API."""
     return OWNED_BY.get(str(info.get("owned_by", "")).lower(), "openai")
 
-def _render(base, model, engine, kw):
-    """The prompt the server builds for one user turn with these chat_template_kwargs, or None if it refuses them."""
+def think_params(engine, level, toggle):
+    """The thinking settings for one request, shaped the way this engine takes them. level: None (send nothing),
+    "off", "on" (thinking with no level) or an effort name; toggle: the model can turn thinking off."""
+    if level is None or not ENGINES[engine]["thinking"]: return {}
+    if ENGINES[engine]["thinking"] == "top":           # OpenAI's own field; enable_thinking as well would conflict
+        return {"reasoning_effort": "none"} if level == "off" else {} if level == "on" else {"reasoning_effort": level}
+    if level in ("off", "on"): return {"chat_template_kwargs": {"enable_thinking": level == "on"}}   # a real JSON boolean
+    return {"chat_template_kwargs": {"reasoning_effort": level, **({"enable_thinking": True} if toggle else {})}}
+
+def _render(base, model, engine, params):
+    """The prompt (or its tokens) the server builds for one user turn with these thinking settings, None if refused."""
     msg = [{"role": "user", "content": "x"}]
-    if engine == "vllm":
-        r = requests.post(f"{base}/tokenize", json={"model": model, "messages": msg, "add_generation_prompt": True, "chat_template_kwargs": kw}, timeout=10)
+    if engine in ("vllm", "sglang"):
+        r = requests.post(f"{base}/tokenize", json={"model": model, "messages": msg, "add_generation_prompt": True, **params}, timeout=10)
         return tuple(r.json()["tokens"]) if r.ok else None
-    r = requests.post(f"{base}/apply-template", json={"messages": msg, "chat_template_kwargs": kw}, timeout=10)   # llama-server
+    r = requests.post(f"{base}/apply-template", json={"messages": msg, **params}, timeout=10)   # llama-server
     return r.json().get("prompt") if r.ok else None
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def detect_levels(base, model, engine):
     """Ask the server which Thinking levels change its prompt. → profile dict, or None if it can't tell us.
     Each effort name is rendered; names that give the same prompt are one level (DeepSeek: minimal = low), names it
-    refuses are dropped. Off exists when enable_thinking=false changes the prompt."""
+    refuses are dropped. Off exists when turning thinking off changes the prompt."""
     try:
-        plain = _render(base, model, engine, {})
-        on = _render(base, model, engine, {"enable_thinking": True}); off = _render(base, model, engine, {"enable_thinking": False})
+        render = lambda level: _render(base, model, engine, think_params(engine, level, True))
+        plain, on, off = render(None), render("on"), render("off")
         if plain is None or on is None: return None
         groups = {}                                            # prompt → effort names that give it, in EFFORTS order
         for e in EFFORTS:
-            p = _render(base, model, engine, {"enable_thinking": True, "reasoning_effort": e})
+            p = render(e)
             if p is not None: groups.setdefault(p, []).append(e)
         pick = lambda names: next(n for n in ("low", "high", "max", "medium", "xhigh", "minimal") if n in names)   # the name to show for a level
         levels = [pick(n) for n in groups.values()] if len(groups) > 1 else []
@@ -175,14 +189,14 @@ def detect_levels(base, model, engine):
         return None
 
 def thinking_profile(base, info, model, engine):
-    """(name, profile): the levels this model takes. Splash lists them in /v1/models; vLLM and llama-server show the
-    prompt each level builds; otherwise (NInfer) the model family, matched on the model id."""
+    """(name, profile): the levels this model takes. Splash lists them in /v1/models; vLLM, SGLang and llama-server
+    show the prompt each level builds; otherwise (NInfer) the model family, matched on the model id."""
     if not ENGINES[engine]["thinking"]: return "generic", PROFILES["generic"]
     r = info.get("reasoning") if engine == "splash" else None
     if isinstance(r, dict):
         if r.get("thinks") is False: return "splash", PROFILES["generic"]
         if r.get("efforts"): return "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
-    if engine in ("vllm", "llama-server") and (p := detect_levels(base, model, engine)): return "detected", p
+    if engine in ("vllm", "sglang", "llama-server") and (p := detect_levels(base, model, engine)): return "detected", p
     m = (model or "").lower()
     name = next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
     return name, PROFILES[name]
@@ -498,15 +512,8 @@ if sub:
     with st.chat_message("user"):
         for f in files: st.image(f.getvalue(), width=260)
         st.markdown(text)
-    think = {}                        # thinking settings, shaped the way this engine takes them
-    if ENGINES[ENGINE]["thinking"] == "kwargs":
-        kw = {}
-        if PROF["effort"] and ss.effort != "off": kw["reasoning_effort"] = ss.effort
-        if PROF["thinking_toggle"]: kw["enable_thinking"] = ss.thinking   # a real JSON boolean; the string "false" would leave thinking ON
-        if kw: think = {"chat_template_kwargs": kw}
-    elif ENGINES[ENGINE]["thinking"] == "top":                             # Splash, NInfer: OpenAI's own field; enable_thinking too would conflict
-        if PROF["thinking_toggle"] and not ss.thinking: think = {"reasoning_effort": "none"}
-        elif PROF["effort"] and ss.effort != "off": think = {"reasoning_effort": ss.effort}
+    level = ("off" if PROF["thinking_toggle"] and not ss.thinking else ss.effort if PROF["effort"] else "on" if PROF["thinking_toggle"] else None)
+    think = think_params(ENGINE, level, PROF["thinking_toggle"])
     tools, dispatch = [], {}          # every enabled server's tools in one list; dispatch maps a tool name to its client and arg defaults
     for m in MCP_LIST:
         if not ss.mcp_on.get(m["url"]): continue

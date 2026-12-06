@@ -1,9 +1,9 @@
 # Local Chat
 
 A small chat page for the inference server on the box it runs on: [vLLM](https://github.com/vllm-project/vllm),
-[Splash](https://github.com/incoai/splash), [NInfer](https://github.com/Neroued/ninfer), llama-server, or anything
-OpenAI-compatible. One Python file, no database, no accounts, nothing logged, nothing to configure. Install it on each
-inference box, open it in a browser, talk to the model.
+[Splash](https://github.com/incoai/splash), [NInfer](https://github.com/Neroued/ninfer), [SGLang](https://github.com/sgl-project/sglang),
+llama-server, or anything OpenAI-compatible. One Python file, no database, no accounts, nothing logged, nothing to configure. Install it on each
+inference box, open it from any of your devices on Tailscale, talk to the model.
 
 ![light](docs/shot-light.png)
 
@@ -16,10 +16,11 @@ than a full platform.
   checks every port open on the box for inference servers (`/v1/models`) and MCP servers (`/mcp`). A box that swaps
   engines or models is picked up without a restart
 - A model picker when the box is running more than one model, across all the servers it found
-- Engine detection from `/v1/models`: vLLM, Splash, NInfer, llama-server. Each gets its thinking settings and
-  reasoning passback in the shape it expects
-- A Thinking level control with the levels the model actually takes. Splash models list them; vLLM and llama-server
-  show the prompt each level builds, and levels that build the same prompt are merged (DeepSeek's `minimal` is `low`).
+- Engine detection from `/v1/models`: vLLM, Splash, NInfer, SGLang, llama-server. Each gets its thinking settings and
+  reasoning passback in the shape it expects. A server that lists models but can't chat (a decision model such as
+  Clef) is left out
+- A Thinking level control with the levels the model actually takes. Splash models list them; vLLM, SGLang and
+  llama-server show the prompt each level builds, and levels that build the same prompt are merged (DeepSeek's `minimal` is `low`).
   NInfer can't show its prompt, so its models are matched by family on the model id
 - Streaming replies with a stop button in the composer, "Thought for Ns" expander for reasoning models
 - Image attachments (＋ in the composer) for vision models
@@ -31,50 +32,54 @@ than a full platform.
   [comfy-mcp](https://github.com/mike-nott/comfy-mcp) for image and video generation); one sidebar toggle each, all
   off by default, and a dropdown for MCP servers with several back ends (comfy-mcp's ComfyUI servers). Images a tool
   returns show as previews, and comfy-mcp's full-size results arrive as a Download button
+- Reachable on your tailnet only: it listens on 127.0.0.1 and `install.sh` publishes it with Tailscale serve, so the
+  home network can't reach it
 - Light and dark; a status dot that says whether a server is up
 - Conversations live in the browser session only. Refresh to start over
 
-## Quick start
+## Install
 
 ```bash
 git clone https://github.com/mike-nott/local-chat ~/local-chat
 cd ~/local-chat
-pip install -r requirements.txt        # or: uv tool install --with requests --with watchdog streamlit
-bash run.sh                            # http://<this-host>/
+bash install.sh                # → open https://<this-box>.<tailnet>.ts.net/
 ```
 
-`run.sh` takes port 80, or 8501 when 80 is in use or not allowed (Linux keeps ports below 1024 for root, so
-there it lands on 8501 unless you use `install.sh`). It prints the port it chose. `bash run.sh 9000` picks one.
+`install.sh` installs streamlit (via `uv` if present, else `pip --user`), starts the app as a service listening on
+`127.0.0.1:8501` only, and publishes it on your tailnet with `tailscale serve` over HTTPS, on 443 (or 8443 if 443
+already serves something else on that box). It prints the address. The home network can't reach the app at all;
+that matters because anyone who can open the page can use the model and its MCP tools, and the page has no login.
 
-## Run as a service (port 80)
-
-```bash
-bash install.sh              # or PORT=9000 bash install.sh
-```
-
-Installs streamlit (via `uv` if present, else `pip --user`), then sets the app up to start by itself:
-
-- **Linux**: renders `local-chat.service` for your user and directory and enables it with systemd. A service left over
-  from the old name, `vllm-chat`, is stopped and removed first. Port 80 works without root through
-  `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
+- **Linux**: renders `local-chat.service` for your user and directory and enables it with systemd (sudo). A service
+  left over from the old name, `vllm-chat`, is stopped and removed first.
 - **macOS**: renders `local-chat.plist` into `~/Library/LaunchAgents` and loads it. No sudo: it runs as you, starts at
-  login and restarts if it stops. macOS lets a normal user take port 80. Log: `~/Library/Logs/local-chat.log`; stop it
-  with `launchctl bootout gui/$(id -u)/com.github.mike-nott.local-chat`.
+  login and restarts if it stops. Log: `~/Library/Logs/local-chat.log`; stop it with
+  `launchctl bootout gui/$(id -u)/com.github.mike-nott.local-chat`.
+- **Windows boxes with WSL**: run `install.sh` inside WSL. Tailscale runs on Windows, so the script prints the one
+  `tailscale serve` command to run in PowerShell; Windows passes `127.0.0.1` through to WSL.
+- **No Tailscale**: the app stays on `http://127.0.0.1:8501/`, this machine only.
+
+`PORT=8600 bash install.sh` picks another local port. `LISTEN=0.0.0.0 bash install.sh` also opens it to the home
+network, which is not recommended.
 
 Updating later is `git pull`: streamlit hot-reloads `app.py` (that is what `watchdog` is for), so no restart is
 needed. If you move the folder, run `install.sh` again so the service points at the new place.
+
+To try it without installing: `pip install -r requirements.txt` (or `uv tool install --with requests --with watchdog
+streamlit`), then `bash run.sh`, which serves `http://127.0.0.1:8501/` on this machine only.
 
 ## How it finds servers
 
 Every 30 seconds it lists the TCP ports something on the box is listening on (Linux: `/proc/net/tcp`; macOS: `lsof`
 and `netstat`) and asks each one, in parallel:
 
-- `GET /v1/models`: a JSON model list makes it an inference server. Its models go in the model picker.
+- `GET /v1/models`: a JSON model list, plus an empty `POST /v1/chat/completions` that the server rejects as
+  incomplete (400) rather than unknown (404), makes it an inference server. Its models go in the model picker.
 - `GET /mcp`: a `401` asking for a bearer token makes it an MCP server that needs a token. One that wants a POST and
   answers an MCP `initialize` without a token is an open MCP server, and its toggle appears straight away.
 
-Ports that take a connection but never answer are skipped for 10 minutes. Nothing leaves the box, and the requests
-only read.
+Ports that take a connection but never answer are skipped for 10 minutes. Nothing leaves the box, and nothing is
+changed: the empty chat request is always refused.
 
 The engine is read from `owned_by` in `/v1/models` and decides how the thinking settings are sent and which field
 earlier reasoning goes back in:
@@ -84,6 +89,7 @@ earlier reasoning goes back in:
 | vLLM | `vllm` | `chat_template_kwargs.reasoning_effort` / `enable_thinking` | `reasoning` |
 | Splash | `splash` | top-level `reasoning_effort`, `none` = Off | `reasoning_content` |
 | NInfer | `ninfer` | top-level `reasoning_effort`, `none` = Off | `reasoning_content` |
+| SGLang | `sglang` | top-level `reasoning_effort`, `none` = Off | `reasoning_content` |
 | llama-server | `llamacpp` | `chat_template_kwargs` | `reasoning_content` |
 | anything else | | none | none, and MCP tools stay off |
 
@@ -140,7 +146,8 @@ Nothing reaches disk on either server; refresh the page and the files are gone.
 Conversations are Streamlit session state in the browser tab and are never written to disk. Streamlit usage
 statistics are off. The inference server's access log normally records method, path and status, not prompt content.
 MCP tokens you save live in plain text in `settings.toml`, readable by your user only and git-ignored. The page has
-no login: anyone who can open it can use the model and add or remove MCP servers.
+no login: anyone who can open it can use the model and its MCP tools and add or remove MCP servers. That is why it
+listens on `127.0.0.1` and is published on your tailnet only.
 
 ## Files
 
@@ -165,8 +172,9 @@ no login: anyone who can open it can use the model and add or remove MCP servers
   is not running; remove it and add it again.
 - A tool call times out: set `timeout` on that server in `settings.toml`. Long renders should be started with a tool
   that returns a job id and polled instead.
-- Port 80 already in use: `install.sh` and `run.sh` fall back to 8501 by themselves; `PORT=9000 bash install.sh` or
-  `bash run.sh 9000` for another port. A reinstall keeps the port the installed service already uses.
+- "port 8501 is in use": `PORT=8600 bash install.sh`, or `bash run.sh 8600`.
+- The tailnet address doesn't load: `tailscale serve status` on the box should show `/ proxy http://127.0.0.1:8501`.
+  HTTPS certificates must be enabled for the tailnet (admin console → DNS → HTTPS Certificates).
 - Edits to `app.py` not showing: `watchdog` is not installed in the streamlit environment; install it and restart.
 
 ## Notes
