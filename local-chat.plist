@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS launch agent, rendered by install.sh into ~/Library/LaunchAgents (placeholders: __DIR__, __STREAMLIT__,
+     __PORT__, __LOG__). Runs as you, starts at login, restarts if it stops. macOS lets a normal user take port 80. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.github.mike-nott.local-chat</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__STREAMLIT__</string>
+		<string>run</string>
+		<string>app.py</string>
+		<string>--server.port</string>
+		<string>__PORT__</string>
+		<string>--server.address</string>
+		<string>0.0.0.0</string>
+		<string>--server.headless</string>
+		<string>true</string>
+		<string>--browser.gatherUsageStats</string>
+		<string>false</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__DIR__</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__LOG__</string>
+	<key>StandardErrorPath</key>
+	<string>__LOG__</string>
+</dict>
+</plist>
