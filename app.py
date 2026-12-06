@@ -326,10 +326,15 @@ for k, v in dict(msgs=[], effort=None, temperature=1.0, top_p=0.95, max_tokens=4
     ss.setdefault(k, v)            # effort: set per model below; model: chosen model id, when the box serves several
 SAVED_MCP = load_settings()
 
-LIGHT = dict(bg="#ffffff", side="#f7f7f8", text="#1f1f1f", muted="#8a8a8a", bubble="#f0f0f0", input="#ffffff", border="#e4e4e7",
-             accent="#3f3f46", accent_fg="#ffffff", card="#ffffff", ctl="#9a9a9a", shadow="0.06")
-DARK = dict(bg="#1c1c1e", side="#141416", text="#e6e6e6", muted="#8b8b8f", bubble="#2a2a2e", input="#242427", border="#2e2e32",
-            accent="#d4d4d8", accent_fg="#1c1c1e", card="#1f1f22", ctl="#6b6b70", shadow="0.35")
+# Everforest (github.com/sainnhe/everforest), medium contrast: bg0 page, bg_dim sidebar, bg1 bubbles and code, bg3 borders,
+# fg text, grey1 muted, green accent; the message box uses the hard variant's bg0 in light so it stands off the page.
+# Streamlit draws switch and slider fills from one theme colour (.streamlit/config.toml), so both modes share #93B259.
+LIGHT = dict(bg="#FDF6E3", side="#EFEBD4", text="#5C6A72", muted="#939F91", bubble="#F4F0D9", input="#FFFBEF", border="#E6E2CC",
+             accent="#8DA101", accent_fg="#FDF6E3", card="#FFFBEF", ctl="#93B259", shadow="0.06",
+             ok="#8DA101", warn="#DFA000", bad="#F85552", link="#3A94C5")
+DARK = dict(bg="#2D353B", side="#232A2E", text="#D3C6AA", muted="#859289", bubble="#343F44", input="#3D484D", border="#475258",
+            accent="#A7C080", accent_fg="#2D353B", card="#3D484D", ctl="#93B259", shadow="0.35",
+            ok="#A7C080", warn="#DBBC7F", bad="#E67E80", link="#7FBBB3")
 P = DARK if ss.mode == "dark" else LIGHT
 SEG = '[data-testid="stButtonGroup"] button[data-variant="segmented_control"]'
 MD = '[data-testid="stMarkdownContainer"]'
@@ -354,9 +359,10 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 .brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
   gap: 0.55rem; margin-top: -0.2rem;}}
 .brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
-.dot.ok {{background: #34c759;}} .dot.warn {{background: #ff9f0a;}} .dot.bad {{background: #ff3b30;}}
-.model {{font-size: 0.72rem; color: {P['muted']}; margin: 0.25rem 0 1.6rem; word-break: break-all;}}
-.section {{font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: {P['muted']}; font-weight: 600; margin: 0.6rem 0 0.2rem;}}
+.dot.ok {{background: {P['ok']};}} .dot.warn {{background: {P['warn']};}} .dot.bad {{background: {P['bad']};}}
+.engine {{font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; color: {P['muted']}; margin: 0.5rem 0 0.1rem;}}
+.model {{font-size: 0.82rem; color: {P['text']}; margin: 0 0 0.9rem; word-break: break-all;}}
+{MD} a {{color: {P['link']};}}
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{font-size: 0.82rem; font-weight: 500;}}
 [data-testid="stSidebar"] hr {{margin: 0.6rem 0; border-color: {P['border']};}}
 [data-testid="stSlider"], [data-testid="stToggle"], .stToggle {{opacity: 0.72;}}
@@ -370,6 +376,15 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 [data-testid="stSliderThumbValue"] p, [data-testid="stSliderTickBar"] p {{font-size: 0.72rem !important;}}
 [data-testid="stSliderThumbValue"] {{color: {P['text']} !important;}}
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};}}
+[data-testid="stSelectbox"] [role="group"], [data-testid="stTextInputRootElement"] {{background: {P['input']} !important; border-color: {P['border']} !important;}}
+[data-testid="stSelectbox"] input, [data-testid="stTextInputRootElement"] input {{color: {P['text']} !important; -webkit-text-fill-color: {P['text']};}}
+[data-testid="stSelectbox"] svg {{color: {P['muted']};}}
+[data-testid="stTextInputRootElement"] input::placeholder, [data-testid="stSelectbox"] input::placeholder {{color: {P['muted']} !important;
+  -webkit-text-fill-color: {P['muted']}; opacity: 0.8;}}
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{min-height: 0; padding: 0.25rem 0.7rem;}}
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] p {{font-size: 0.8rem;}}
+[role="listbox"] {{background: {P['card']} !important; color: {P['text']} !important; border: 1px solid {P['border']};}}
+[role="listbox"] [role="option"] {{color: {P['text']} !important;}} [role="listbox"] [role="option"]:hover, [role="listbox"] [aria-selected="true"] {{background: {P['bubble']} !important;}}
 /* chat */
 [data-testid="stChatMessage"] {{background: transparent; border: none; padding: 0.3rem 0;}}
 [data-testid="stChatMessageAvatarUser"], [data-testid="stChatMessageAvatarAssistant"] {{display: none;}}
@@ -397,7 +412,8 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 .stChatInput textarea::placeholder {{color: {P['muted']};}}
 [data-testid="stChatInputSubmitButton"] {{background: {P['accent']}; color: {P['accent_fg']}; border-radius: 50%;}}
 [data-testid="stChatInputSubmitButton"]:hover {{opacity: 0.85;}}
-code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}}
+code, {MD} code {{background: {P['bubble']} !important; color: {P['text']} !important; border: 1px solid {P['border']}; border-radius: 0.3rem;}}
+pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}} pre code, [data-testid="stCode"] code {{border: none;}}
 [data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] span, [data-testid="stText"] {{color: {P['text']} !important; opacity: 1 !important;}}
 [data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
 </style>""", unsafe_allow_html=True)
@@ -447,21 +463,19 @@ with st.sidebar:
     ENGINE = engine_of(INFO); prof_name, PROF = thinking_profile(BASE, INFO, MODEL, ENGINE)
     PASSBACK = ENGINES[ENGINE]["passback"]                              # the field earlier reasoning goes back in
     ok = bool(choices); dot, label = ("ok", "ready") if ok else ("warn", "no inference server running on this machine yet")
+
+    # Always on show: the box, the engine, the model (a dropdown when the box serves several) and the Thinking level.
     st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{TITLE}</div>', unsafe_allow_html=True)
-    if len(choices) > 1:                              # every model running on this box, from every server found
-        several = len(LLMS) > 1
-        pick = st.selectbox("Model", list(choices), index=list(choices).index(ss.model), key="model_ctl", label_visibility="collapsed",
-                            format_func=lambda k: choices[k][1]["id"] + (f" · {ENGINES[engine_of(choices[k][1])]['label']}" if several else ""))
-        if pick != ss.model: ss.model = pick; ss.msgs = []; st.rerun()
-    shown = ENGINES[ENGINE]["label"] if len(choices) > 1 else f"{MODEL} · {ENGINES[ENGINE]['label']}" if MODEL else label   # the dropdown already names the model
-    st.markdown(f'<div class="model">{shown}</div>', unsafe_allow_html=True)
     if not ok:                                    # keep polling so the page turns green by itself when a server comes up
+        st.markdown(f'<div class="model">{label}</div>', unsafe_allow_html=True)
         st.caption("checking again in 10 s")
         time.sleep(10); st.rerun()
-
-    st.markdown('<div class="section">Settings</div>', unsafe_allow_html=True)
-    with st.expander("System prompt" + (" ●" if ss.system.strip() else ""), expanded=False):
-        ss.system = st.text_area("System prompt", ss.system, height=120, label_visibility="collapsed")
+    st.markdown(f'<div class="engine">{ENGINES[ENGINE]["label"]}</div>', unsafe_allow_html=True)
+    if len(choices) > 1:                              # every model running on this box, from every server found
+        pick = st.selectbox("Model", list(choices), index=list(choices).index(ss.model), key="model_ctl", label_visibility="collapsed",
+                            format_func=lambda k: choices[k][1]["id"])
+        if pick != ss.model: ss.model = pick; ss.msgs = []; st.rerun()
+    else: st.markdown(f'<div class="model">{MODEL}</div>', unsafe_allow_html=True)
     if PROF["effort"]:
         levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]   # "Off" = thinking disabled, where the model supports it
         if ss.effort not in levels: ss.effort = PROF["effort_default"]             # levels differ per model
@@ -470,27 +484,53 @@ with st.sidebar:
         if eff: ss.effort = eff
         ss.thinking = ss.effort != "off"
     elif PROF["thinking_toggle"]: ss.thinking = st.toggle("Thinking", ss.thinking)
-    ss.max_tokens = st.select_slider("Max tokens", [1024, 4096, 8192, 16384, 32768], value=ss.max_tokens)
-    ss.temperature = st.slider("Temperature", 0.0, 1.5, ss.temperature, 0.05)
-    ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
-    ss.show_meta = st.toggle("Show timing details", ss.show_meta)
-    ss.raw = st.toggle("Raw view", ss.raw)
 
-    # MCP: one toggle per usable server, all on by default. Saved ones (settings.toml) plus any on this box that need no
-    # token. A local one that needs a token waits under "MCP servers" until it is given one.
+    with st.expander("Settings", key="settings_box"):
+        ss.system = st.text_area("System prompt", ss.system, height=110)
+        ss.max_tokens = st.select_slider("Max tokens", [1024, 4096, 8192, 16384, 32768], value=ss.max_tokens)
+        ss.temperature = st.slider("Temperature", 0.0, 1.5, ss.temperature, 0.05)
+        ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
+        ss.show_meta = st.toggle("Show timing details", ss.show_meta)
+        ss.raw = st.toggle("Raw view", ss.raw)
+
+    # Tools: one toggle per usable MCP server, all on by default. Saved ones (settings.toml) plus any on this box that need
+    # no token; a local one that needs a token waits at the top of the section until it is given one.
     found = {m["url"]: m for m in FOUND_MCP}
     saved = {m["url"] for m in SAVED_MCP}
     is_local = lambda u: urllib.parse.urlsplit(u).hostname in ("127.0.0.1", "localhost", "::1")
     MCP_LIST = list(SAVED_MCP) + [{"name": f["name"], "url": u} for u, f in found.items() if not f["needs_token"] and u not in saved]
     locked = [u for u, f in found.items() if f["needs_token"] and u not in saved]
     no_tools = "Tools need a recognised engine (" + ", ".join(e["label"] for e in ENGINES.values() if e["passback"]) + ")"
+    why = {m["url"]: "Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
+                     None if PASSBACK else no_tools for m in MCP_LIST}
+    n_on = sum(1 for m in MCP_LIST if not why[m["url"]] and ss.get(f"mcp_{m['url']}", ss.mcp_on.get(m["url"], True)))
+    head = "Tools" + (f" · {n_on} on" if MCP_LIST else "") + (f" · {len(locked)} found" if locked else "")
     slots = {}
-    for m in MCP_LIST:                            # every toggle first, so none waits on a connection
-        why = ("Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
-               None if PASSBACK else no_tools)
-        if why: ss.mcp_on[m["url"]] = False
-        ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
-        slots[m["url"]] = st.empty()
+    with st.expander(head, key="tools_box", expanded=bool(locked)):
+        for u in locked:
+            tok = st.text_input(f"MCP server found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
+            if st.button("Save", key=f"save_{u}", disabled=not tok):
+                if err := add_mcp(u, tok): st.error(err)
+                else: st.rerun()
+        for m in MCP_LIST:                        # every toggle first, so none waits on a connection
+            if why[m["url"]]: ss.mcp_on[m["url"]] = False
+            ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why[m["url"]]),
+                                            help=why[m["url"]], key=f"mcp_{m['url']}")
+            slots[m["url"]] = st.empty()
+        st.caption("Add an MCP server")
+        n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
+        u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
+        t = st.text_input("Token", type="password", key="add_token")
+        if st.button("Add", key="add_btn", disabled=not (u and t)):
+            if err := add_mcp(u.strip(), t, n): st.error(err)
+            else:
+                for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
+                st.rerun()
+        if SAVED_MCP: st.caption("Remove")
+        for m in SAVED_MCP:
+            if st.button(m["name"], key=f"rm_{m['url']}", icon=":material/delete:"):
+                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]])
+                ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
     todo = [m for m in MCP_LIST if ss.mcp_on[m["url"]] and m["url"] not in ss.mcp_pool]
     if todo:                                      # connect the enabled ones side by side; a failure is reported when sending
         def attempt(m):
@@ -505,25 +545,7 @@ with st.sidebar:
         if cli is None or not cli.switcher: continue
         if backend_servers(cli) is None: BACKEND_LATER.append((m, cli))
         else: draw_backends(m, cli, slots[m["url"]])
-    with st.expander("MCP servers" + (f" · {len(locked)} found" if locked else ""), expanded=bool(locked)):
-        for u in locked:
-            tok = st.text_input(f"Found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
-            if st.button("Save", key=f"save_{u}", disabled=not tok):
-                if err := add_mcp(u, tok): st.error(err)
-                else: st.rerun()
-        st.caption("Add an MCP server")
-        n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
-        u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
-        t = st.text_input("Token", type="password", key="add_token")
-        if st.button("Add", key="add_btn", disabled=not (u and t)):
-            if err := add_mcp(u.strip(), t, n): st.error(err)
-            else:
-                for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
-                st.rerun()
-        for m in SAVED_MCP:
-            if st.button(f"Remove {m['name']}", key=f"rm_{m['url']}", icon=":material/delete:"):
-                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]])
-                ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
+
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl", label_visibility="collapsed",
                                 format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:")
     if mode and mode != ss.mode: ss.mode = mode; st.rerun()

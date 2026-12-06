@@ -34,7 +34,9 @@ than a full platform.
   returns show as previews, and comfy-mcp's full-size results arrive as a Download button
 - Reachable on your tailnet only: it listens on 127.0.0.1 and `install.sh` publishes it with Tailscale serve, so the
   home network can't reach it
-- Light and dark; a status dot that says whether a server is up
+- A tidy sidebar: the box, its engine, the model and the Thinking level always on show; everything else under
+  collapsed **Settings** and **Tools** headings
+- [Everforest](https://github.com/sainnhe/everforest) light and dark themes; a status dot that says whether a server is up
 - Conversations live in the browser session only. Refresh to start over
 
 ## Install
