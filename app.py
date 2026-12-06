@@ -322,7 +322,7 @@ TITLE = machine_title()
 st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 ss = st.session_state
 for k, v in dict(msgs=[], effort=None, temperature=1.0, top_p=0.95, max_tokens=4096, show_meta=True, thinking=True, system="",
-                 raw=False, mcp_on={}, mcp_pool={}, model=None, mode="dark" if st.query_params.get("dark") else "light").items():
+                 raw=False, mcp_on={}, mcp_pool={}, model=None, mode="light" if st.query_params.get("light") else "dark").items():
     ss.setdefault(k, v)            # effort: set per model below; model: chosen model id, when the box serves several
 SAVED_MCP = load_settings()
 
@@ -383,6 +383,14 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
   -webkit-text-fill-color: {P['muted']}; opacity: 0.8;}}
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{min-height: 0; padding: 0.25rem 0.7rem;}}
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] p {{font-size: 0.8rem;}}
+[class*="st-key-mcprow_"] [data-testid="stBaseButton-tertiary"] {{min-height: 0; padding: 0 0.2rem; color: {P['muted']};}}
+[class*="st-key-mcprow_"] [data-testid="stBaseButton-tertiary"]:hover {{color: {P['bad']};}}
+[class*="st-key-mcprow_"] [data-testid="stBaseButton-tertiary"] p {{font-size: 1rem;}}
+[class*="st-key-backend_"] {{margin: -0.5rem 0 0.3rem 1.05rem; padding: 0.15rem 0 0.15rem 1.2rem; border-left: 2px solid {P['border']};
+  width: calc(100% - 1.05rem) !important; box-sizing: border-box;}}
+[class*="st-key-backend_"] [data-testid="stWidgetLabel"] p {{font-size: 0.7rem !important; color: {P['muted']} !important;}}
+[class*="st-key-backend_"] [role="group"] {{min-height: 0; font-size: 0.8rem;}}
+[class*="st-key-backend_"] input {{font-size: 0.8rem !important;}}
 [role="listbox"] {{background: {P['card']} !important; color: {P['text']} !important; border: 1px solid {P['border']};}}
 [role="listbox"] [role="option"] {{color: {P['text']} !important;}} [role="listbox"] [role="option"]:hover, [role="listbox"] [aria-selected="true"] {{background: {P['bubble']} !important;}}
 /* chat */
@@ -433,15 +441,16 @@ def add_mcp(url, token, name=""):
     save_settings([m for m in SAVED_MCP if m["url"] != url] + [entry]); ss.mcp_pool.pop(url, None)
     scan.clear(); return None
 
-def draw_backends(m, cli, slot):
-    """The back-end dropdown under one MCP toggle."""
+def draw_backends(m, cli, where):
+    """The back-end dropdown under one MCP toggle, indented beneath it (styled by .st-key-backend_*)."""
+    i, slot = where
     backs = {b["id"]: b for b in (cli.status or {}).get("servers", []) if b.get("id")}
     if len(backs) < 2: return
-    with slot.container():
+    with slot.container(key=f"backend_{i}"):
         cur = next((i for i, b in backs.items() if b.get("current")), next(iter(backs)))
         key = f"mcpsrv_{m['url']}"
         if ss.get(key) not in backs: ss[key] = cur
-        pick = st.selectbox(f"{m['name']} server", list(backs), key=key, label_visibility="collapsed",
+        pick = st.selectbox("Server", list(backs), key=key,
                             format_func=lambda i: backs[i]["name"] + ("" if backs[i].get("reachable") else " (offline)"))
         if pick != cur:
             cli.call("use_server", {"server": pick}, timeout=STATUS_TIMEOUT)
@@ -512,11 +521,15 @@ with st.sidebar:
             if st.button("Save", key=f"save_{u}", disabled=not tok):
                 if err := add_mcp(u, tok): st.error(err)
                 else: st.rerun()
-        for m in MCP_LIST:                        # every toggle first, so none waits on a connection
+        for i, m in enumerate(MCP_LIST):          # every toggle first, so none waits on a connection
             if why[m["url"]]: ss.mcp_on[m["url"]] = False
-            ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why[m["url"]]),
-                                            help=why[m["url"]], key=f"mcp_{m['url']}")
-            slots[m["url"]] = st.empty()
+            with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key=f"mcprow_{i}"):
+                ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why[m["url"]]),
+                                                help=why[m["url"]], key=f"mcp_{m['url']}")
+                if m["url"] in saved and st.button(":material/delete:", key=f"rm_{m['url']}", type="tertiary", help=f"Remove {m['name']}"):
+                    save_settings([x for x in SAVED_MCP if x["url"] != m["url"]])
+                    ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
+            slots[m["url"]] = (i, st.empty())
         st.caption("Add an MCP server")
         n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
         u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
@@ -526,11 +539,6 @@ with st.sidebar:
             else:
                 for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
                 st.rerun()
-        if SAVED_MCP: st.caption("Remove")
-        for m in SAVED_MCP:
-            if st.button(m["name"], key=f"rm_{m['url']}", icon=":material/delete:"):
-                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]])
-                ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
     todo = [m for m in MCP_LIST if ss.mcp_on[m["url"]] and m["url"] not in ss.mcp_pool]
     if todo:                                      # connect the enabled ones side by side; a failure is reported when sending
         def attempt(m):
@@ -746,7 +754,7 @@ if sub:
             stop_slot.empty(); st.error(f"Something went wrong: {e}"); st.stop()
         end = time.time(); ct = stats.get("ct", 0)
         thought_s = ((tfirst_content or end) - (first_any or t0)) if rtxt else 0
-        label = f"Thought for {thought_s:.0f}s" if rtxt else "Thought"
+        label = (f"Thought for {thought_s:.1f}s" if thought_s < 10 else f"Thought for {thought_s:.0f}s") if rtxt else "Thought"
         h1, q1 = cache_counters(BASE, ENGINE); dq = q1 - q0
         if stats.get("prompt"): cache_pct = f" · {100 * stats['cached'] / stats['prompt']:.0f}% cached"       # from the replies' own usage
         elif dq: cache_pct = f" · {100 * (h1 - h0) / dq:.0f}% cached"                                     # vLLM without prompt token details

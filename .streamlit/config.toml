@@ -1,9 +1,9 @@
 [browser]
 gatherUsageStats = false
-[theme]                       # Everforest light (medium); app.py restyles everything for its own light/dark switch
-base = "light"
+[theme]                       # Everforest dark (medium), the default; app.py restyles everything for its own light/dark switch
+base = "dark"
 primaryColor = "#93B259"
-backgroundColor = "#FDF6E3"
-secondaryBackgroundColor = "#EFEBD4"
-textColor = "#5C6A72"
+backgroundColor = "#2D353B"
+secondaryBackgroundColor = "#232A2E"
+textColor = "#D3C6AA"
 font = "sans serif"

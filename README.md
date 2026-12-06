@@ -5,7 +5,7 @@ A small chat page for the inference server on the box it runs on: [vLLM](https:/
 llama-server, or anything OpenAI-compatible. One Python file, no database, no accounts, nothing logged, nothing to configure. Install it on each
 inference box, open it from any of your devices on Tailscale, talk to the model.
 
-![light](docs/shot-light.png)
+![dark](docs/shot-dark.png)
 
 Built for testing models on home inference boxes (DGX Spark, RTX rigs, a Mac) where you want a quick, clean UI rather
 than a full platform.
@@ -35,8 +35,9 @@ than a full platform.
 - Reachable on your tailnet only: it listens on 127.0.0.1 and `install.sh` publishes it with Tailscale serve, so the
   home network can't reach it
 - A tidy sidebar: the box, its engine, the model and the Thinking level always on show; everything else under
-  collapsed **Settings** and **Tools** headings
-- [Everforest](https://github.com/sainnhe/everforest) light and dark themes; a status dot that says whether a server is up
+  collapsed **Settings** and **Tools** headings. Each MCP server has its toggle and a small bin to remove it; a server
+  with several back ends (comfy-mcp) shows its Server dropdown indented beneath its toggle
+- [Everforest](https://github.com/sainnhe/everforest) dark and light themes, dark by default; a status dot that says whether a server is up
 - Conversations live in the browser session only. Refresh to start over
 
 ## Install
@@ -182,5 +183,5 @@ listens on `127.0.0.1` and is published on your tailnet only.
 
 ## Notes
 
-Streamlit 1.68. The look is plain CSS on Streamlit's test ids, so a Streamlit upgrade can move things. Dark mode is
-`?dark=1` or the switch at the bottom of the sidebar.
+Streamlit 1.68. The look is plain CSS on Streamlit's test ids, so a Streamlit upgrade can move things. It opens in
+dark mode; light is `?light=1` or the switch at the bottom of the sidebar.
