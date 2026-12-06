@@ -1,25 +1,33 @@
-# Local Chat — a small, stateless Streamlit front-end for local inference servers (vLLM, Splash, NInfer, llama-server).
-# https://github.com/mike-nott/local-chat
-# Stateless: session memory only, no files, no telemetry. Config: servers.toml next to this file.
-import base64, json, os, re, time, tomllib, urllib.parse, requests, streamlit as st
+# Local Chat — a small, stateless Streamlit front-end for the inference server(s) on the box it runs on
+# (vLLM, Splash, NInfer, llama-server, anything OpenAI-compatible). https://github.com/mike-nott/local-chat
+# Nothing to configure: it names itself after the machine, finds the inference servers and MCP servers listening on
+# this box, and asks each model what thinking levels it takes. The one file it writes is settings.toml, and only
+# when you add an MCP server or its token in the sidebar. Conversations stay in the browser session.
+import base64, json, os, re, socket, subprocess, sys, time, tomllib, urllib.parse, requests, streamlit as st
 import streamlit.components.v1 as components
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG_PATH = os.path.join(HERE, "servers.toml")
-CFG = {}
-if os.path.exists(CFG_PATH):
-    with open(CFG_PATH, "rb") as f: CFG = tomllib.load(f)
-TITLE = CFG.get("title", "Local Chat")
-# One install serves the inference server on its own box: base_url, and optionally engine, profile, reasoning_key.
-# A servers.toml from before that still has [[servers]] blocks: the first one is used.
-SERVER = (CFG.get("servers") or [CFG])[0]
-BASE = (SERVER.get("base_url") or os.environ.get("CHAT_URL") or os.environ.get("VLLM_URL") or "http://127.0.0.1:8000").rstrip("/")
-PROFILES = {                                  # what the model family understands; effort = the levels its chat template accepts
-    "glm":     dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
-    "qwen":    dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),   # Qwen3.8: anything else is a 400
-    "qwen4":   dict(effort=["low", "high", "xhigh"],   effort_default="high",   thinking_toggle=True),   # Qwen4 template: off/low/high/xhigh
-    "deepseek": dict(effort=["low", "high", "max"],    effort_default="high",   thinking_toggle=True),   # DeepSeek V4.1: budget 50/75/100; other names are aliases
-    "generic": dict(effort=None,                       effort_default=None,     thinking_toggle=False),
+SETTINGS_PATH = os.path.join(HERE, "settings.toml")
+LEGACY_PATH = os.path.join(HERE, "servers.toml")         # before settings.toml: its MCP entries are carried across once
+
+def machine_title():
+    """The computer's name, tidied: 'spark-1' → 'Spark 1', 'ai-server-1.lan' → 'AI Server 1'."""
+    name = ""
+    if sys.platform == "darwin":
+        try: name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=2).stdout.strip()
+        except Exception: pass
+    name = name or socket.gethostname().split(".")[0]
+    words = [w for w in re.split(r"[-_\s]+", name) if w]
+    return " ".join("AI" if w.lower() == "ai" else w[:1].upper() + w[1:] for w in words) or "Local Chat"
+TITLE = machine_title()
+
+PROFILES = {   # fallback when the server can't show its prompt (NInfer): Thinking levels by model family, matched on the model id
+    "glm":      dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
+    "qwen4":    dict(effort=["low", "high", "xhigh"],   effort_default="high",   thinking_toggle=True),
+    "qwen":     dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),
+    "deepseek": dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=True),
+    "generic":  dict(effort=None,                       effort_default=None,     thinking_toggle=False),
 }
 # How each engine takes the thinking settings and which field prior reasoning goes back in.
 #   kwargs: chat_template_kwargs {reasoning_effort, enable_thinking}   top: top-level reasoning_effort, "none" = off
@@ -31,25 +39,162 @@ ENGINES = {
     "openai":       dict(label="OpenAI API",   thinking=None,     passback=None),   # anything else: plain chat, no thinking settings
 }
 OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "llamacpp": "llama-server"}   # /v1/models owned_by → engine
+EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]          # the OpenAI effort names, lowest first
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
-PASSBACK_KEY = lambda srv, eng: srv.get("reasoning_key") or ENGINES[eng]["passback"]   # servers.toml reasoning_key overrides the engine's field
-def mcp_servers(cfg):
-    """[[mcp]] blocks, one sidebar toggle each. A legacy single [mcp] table still works."""
-    raw = cfg.get("mcp") or []
-    if isinstance(raw, dict): raw = [{"name": "Web-MCP", **raw}]
-    return [{**s, "name": s.get("name") or f"MCP {i + 1}"} for i, s in enumerate(raw)]
-MCP_SERVERS = mcp_servers(CFG)                # name, url, token, optional timeout and [mcp.tool_defaults.<tool>]
-MAX_TOOL_ROUNDS = int(CFG.get("max_tool_rounds", 10))                  # a video render polls wait_for_job across several rounds
-TOOL_RESULT_MAX_CHARS = int(CFG.get("tool_result_max_chars", 12000))   # cap what goes back to the model: prompt processing is the slow part on small boxes
-TOOL_ARG_DEFAULTS = {"fetch_page": {"max_chars": 10000}}               # per-tool defaults; servers.toml tool_defaults adds to these
+MAX_TOOL_ROUNDS = 10                          # a video render polls wait_for_job across several rounds
+TOOL_RESULT_MAX_CHARS = 12000                 # cap what goes back to the model: prompt processing is the slow part on small boxes
+TOOL_ARG_DEFAULTS = {"fetch_page": {"max_chars": 10000}}               # per-tool defaults; a saved MCP's tool_defaults adds to these
+
+# ---- settings.toml: saved MCP servers only (name, url, token, optional timeout and [mcp.tool_defaults.<tool>]) ----
+def toml_value(v): return json.dumps(v)       # str/int/float/bool: JSON's spelling is valid TOML
+def toml_key(k): return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
+def save_settings(mcps):
+    """Rewrite settings.toml, readable by this user only (it holds tokens)."""
+    out = ["# Local Chat settings, written by the app: the MCP servers added in the sidebar. Tokens are secrets.", ""]
+    for m in mcps:
+        out.append("[[mcp]]")
+        out += [f"{k} = {toml_value(m[k])}" for k in ("name", "url", "token", "timeout") if m.get(k) is not None]
+        for tool, args in (m.get("tool_defaults") or {}).items():
+            out.append(f"[mcp.tool_defaults.{toml_key(tool)}]"); out += [f"{toml_key(k)} = {toml_value(v)}" for k, v in args.items()]
+        out.append("")
+    tmp = SETTINGS_PATH + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: f.write("\n".join(out))
+    os.replace(tmp, SETTINGS_PATH)
+def load_settings():
+    if not os.path.exists(SETTINGS_PATH) and os.path.exists(LEGACY_PATH):
+        with open(LEGACY_PATH, "rb") as f: old = tomllib.load(f).get("mcp") or []
+        if isinstance(old, dict): old = [{"name": "Web-MCP", **old}]            # the oldest layout: one [mcp] table
+        old = [m for m in old if m.get("url") and m.get("token")]
+        if old: save_settings([{k: m[k] for k in ("name", "url", "token", "timeout", "tool_defaults") if k in m} for m in old])
+    if not os.path.exists(SETTINGS_PATH): return []
+    with open(SETTINGS_PATH, "rb") as f: return tomllib.load(f).get("mcp") or []
+SAVED_MCP = load_settings()
+
+# ---- what is listening on this box ----
+def mcp_name(server_name):
+    """comfy-mcp or comfy → Comfy-MCP."""
+    words = [w for w in re.split(r"[-_\s]+", server_name or "") if w]
+    if not any(w.lower() == "mcp" for w in words): words.append("MCP")
+    return "-".join("MCP" if w.lower() == "mcp" else w[:1].upper() + w[1:] for w in words)
+
+def listening_ports():
+    """(host, port) for every TCP port something on this machine listens on. Linux: /proc/net/tcp* (any user's);
+    macOS: lsof and netstat. A socket bound to one address is reached on that address, everything else on 127.0.0.1."""
+    found = set()
+    if os.path.exists("/proc/net/tcp"):
+        for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try: rows = open(fn).read().splitlines()[1:]
+            except OSError: continue
+            for r in rows:
+                f = r.split()
+                if len(f) > 3 and f[3] == "0A":                                 # 0A = LISTEN
+                    addr, port = f[1].rsplit(":", 1); port = int(port, 16)
+                    host = socket.inet_ntoa(bytes.fromhex(addr)[::-1]) if len(addr) == 8 else "127.0.0.1"
+                    found.add(("127.0.0.1" if host in ("0.0.0.0", "127.0.0.1") or host.startswith("127.") else host, port))
+    else:                                     # macOS: lsof sees this user's servers; netstat all users', when it is allowed to
+        local = lambda h: h in ("*", "127.0.0.1", "::1", "localhost") or ":" in h
+        try: out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=5).stdout
+        except Exception: out = ""
+        for ln in out.splitlines():
+            if ln.startswith("n") and ":" in ln:
+                host, port = ln[1:].rsplit(":", 1); host = host.strip("[]")
+                if port.isdigit(): found.add(("127.0.0.1" if local(host) else host, int(port)))
+        try: out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
+        except Exception: out = ""
+        for ln in out.splitlines():
+            f = ln.split()
+            if len(f) >= 6 and f[-1] == "LISTEN" and f[0].startswith("tcp"):
+                host, port = f[3].rsplit(".", 1)
+                if port.isdigit(): found.add(("127.0.0.1" if local(host) else host, int(port)))
+    return sorted(found, key=lambda x: x[1])
+
+@st.cache_resource
+def silent_ports(): return {}                  # (host, port) → time until which it is skipped: it took a connection, never answered
+
+def look_at(hp):
+    """One port: ('llm', base, [models]) for an OpenAI-style /v1/models, ('mcp', url, (needs_token, name)) for an MCP
+    endpoint, else None. Only reads: a GET, and an MCP initialize where the endpoint is open."""
+    if silent_ports().get(hp, 0) > time.time(): return None
+    base = f"http://{hp[0]}:{hp[1]}"
+    try:
+        r = requests.get(f"{base}/v1/models", timeout=(0.3, 1.5))
+        if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]: return "llm", base, d["data"]
+    except requests.exceptions.ReadTimeout: silent_ports()[hp] = time.time() + 600; return None
+    except Exception: pass
+    try:
+        r = requests.get(f"{base}/mcp", timeout=(0.3, 1))
+        if r.status_code == 401 and "bearer" in r.headers.get("www-authenticate", "").lower(): return "mcp", f"{base}/mcp", (True, None)
+        if r.status_code in (400, 405, 406):                     # an MCP endpoint that wants a POST: one without a token answers initialize
+            i = requests.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26",
+                              "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}},
+                              headers={"Accept": "application/json, text/event-stream"}, timeout=(0.3, 2))
+            if i.ok and (n := re.search(r'"serverInfo"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"', i.text)):
+                return "mcp", f"{base}/mcp", (False, mcp_name(n[1]))
+    except Exception: pass
+    return None
+
+@st.cache_data(ttl=30, show_spinner=False)
+def scan():
+    """Every 30 s: the inference servers and MCP servers on this box."""
+    with ThreadPoolExecutor(16) as ex: hits = [h for h in ex.map(look_at, listening_ports()) if h]
+    llms = [{"base": b, "models": ms} for kind, b, ms in hits if kind == "llm"]
+    mcps = [{"url": u, "needs_token": t[0], "name": t[1]} for kind, u, t in hits if kind == "mcp"]
+    return llms, mcps
+
+def engine_of(info):
+    """What /v1/models says the server is (owned_by), else plain OpenAI API."""
+    return OWNED_BY.get(str(info.get("owned_by", "")).lower(), "openai")
+
+def _render(base, model, engine, kw):
+    """The prompt the server builds for one user turn with these chat_template_kwargs, or None if it refuses them."""
+    msg = [{"role": "user", "content": "x"}]
+    if engine == "vllm":
+        r = requests.post(f"{base}/tokenize", json={"model": model, "messages": msg, "add_generation_prompt": True, "chat_template_kwargs": kw}, timeout=10)
+        return tuple(r.json()["tokens"]) if r.ok else None
+    r = requests.post(f"{base}/apply-template", json={"messages": msg, "chat_template_kwargs": kw}, timeout=10)   # llama-server
+    return r.json().get("prompt") if r.ok else None
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def detect_levels(base, model, engine):
+    """Ask the server which Thinking levels change its prompt. → profile dict, or None if it can't tell us.
+    Each effort name is rendered; names that give the same prompt are one level (DeepSeek: minimal = low), names it
+    refuses are dropped. Off exists when enable_thinking=false changes the prompt."""
+    try:
+        plain = _render(base, model, engine, {})
+        on = _render(base, model, engine, {"enable_thinking": True}); off = _render(base, model, engine, {"enable_thinking": False})
+        if plain is None or on is None: return None
+        groups = {}                                            # prompt → effort names that give it, in EFFORTS order
+        for e in EFFORTS:
+            p = _render(base, model, engine, {"enable_thinking": True, "reasoning_effort": e})
+            if p is not None: groups.setdefault(p, []).append(e)
+        pick = lambda names: next(n for n in ("low", "high", "max", "medium", "xhigh", "minimal") if n in names)   # the name to show for a level
+        levels = [pick(n) for n in groups.values()] if len(groups) > 1 else []
+        default = next((pick(n) for p, n in groups.items() if p == plain), levels[len(levels) // 2] if levels else None)
+        return dict(effort=levels or None, effort_default=default, thinking_toggle=off is not None and off != on)
+    except Exception:
+        return None
+
+def thinking_profile(base, info, model, engine):
+    """(name, profile): the levels this model takes. Splash lists them in /v1/models; vLLM and llama-server show the
+    prompt each level builds; otherwise (NInfer) the model family, matched on the model id."""
+    if not ENGINES[engine]["thinking"]: return "generic", PROFILES["generic"]
+    r = info.get("reasoning") if engine == "splash" else None
+    if isinstance(r, dict):
+        if r.get("thinks") is False: return "splash", PROFILES["generic"]
+        if r.get("efforts"): return "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
+    if engine in ("vllm", "llama-server") and (p := detect_levels(base, model, engine)): return "detected", p
+    m = (model or "").lower()
+    name = next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
+    return name, PROFILES[name]
 
 class MCP:
     """Minimal MCP Streamable-HTTP client (JSON or SSE responses)."""
-    def __init__(self, url, token, timeout=120):
+    def __init__(self, url, token=None, timeout=300):
         import itertools
         self.url, self.n, self.sid, self.timeout = url, itertools.count(1), None, timeout
-        self.h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}})
+        self.auth = {"Authorization": f"Bearer {token}"} if token else {}
+        self.h = {**self.auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        self.info = (self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}) or {}).get("serverInfo") or {}
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
     def _post(self, payload):
         h = dict(self.h)
@@ -85,7 +230,7 @@ class MCP:
         files, o = [], urllib.parse.urlsplit(self.url)
         def grab(m):
             try:
-                r = requests.get(f"{o.scheme}://{o.netloc}/dl/{m[1]}", headers={"Authorization": self.h["Authorization"]}, timeout=(10, self.timeout)); r.raise_for_status()
+                r = requests.get(f"{o.scheme}://{o.netloc}/dl/{m[1]}", headers=self.auth, timeout=(10, self.timeout)); r.raise_for_status()
                 fn = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", "")); fn = fn[1] if fn else m[1]
                 files.append({"name": fn, "mime": r.headers.get("content-type", "application/octet-stream"), "data": r.content})
                 return f"({fn} delivered to the user as a download)"
@@ -171,43 +316,6 @@ code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCod
 [data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
 </style>""", unsafe_allow_html=True)
 
-@st.cache_data(ttl=30)
-def model_list(base):
-    """The /v1/models entries. Re-read every 30 s, so a box that swaps engines or models is picked up without a restart."""
-    return requests.get(f"{base}/v1/models", timeout=5).json()["data"] or [{}]
-
-def probe(base):
-    """(state, model entries). state: ready | starting | offline. Decided from HOW the request fails, not just that it failed:
-    a refused connection means the host answers but nothing listens on the port yet (vLLM only opens it after the
-    engine has loaded, ~6 min on a Spark); a timeout / no route / DNS failure means the box itself is unreachable;
-    an HTTP error or a read timeout means the process is up but not serving yet."""
-    try:
-        return "ready", model_list(base)
-    except requests.exceptions.ConnectionError as e:
-        return ("starting", [{}]) if "refused" in str(e).lower() else ("offline", [{}])
-    except Exception:
-        return "starting", [{}]
-
-def engine_of(srv, info):
-    """servers.toml engine wins (a misspelt one is ignored); otherwise what /v1/models says (owned_by), else plain OpenAI API."""
-    return srv.get("engine") if srv.get("engine") in ENGINES else OWNED_BY.get(str(info.get("owned_by", "")).lower(), "openai")
-
-def thinking_profile(srv, info, model, engine):
-    """(name, profile). A Splash model lists its own effort levels in /v1/models; otherwise the profile set in
-    servers.toml, else one guessed from the model id."""
-    m = (model or "").lower()
-    name = srv.get("profile") or next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
-    prof = dict(PROFILES.get(name, PROFILES["generic"]))
-    r = info.get("reasoning") if engine == "splash" and not srv.get("profile") else None
-    if isinstance(r, dict):
-        if r.get("thinks") is False: return "splash", PROFILES["generic"]
-        if r.get("efforts"):
-            name, prof = "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
-    if not ENGINES[engine]["thinking"]: prof = PROFILES["generic"]   # unknown engine: send nothing it might reject
-    return name, prof
-
-STATUS = {"ready": ("ok", "server ready"), "starting": ("warn", "server starting up"), "offline": ("bad", "server offline")}
-
 def cache_counters(base, engine):
     """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
     h = q = 0.0
@@ -219,27 +327,40 @@ def cache_counters(base, engine):
     except Exception: pass
     return h, q
 
+def add_mcp(url, token, name=""):
+    """Connect once to check the token and learn the server's name, then save it. → error text or None."""
+    try: cli = MCP(url, token, 30)
+    except Exception as e: return f"Could not connect: {e}"
+    entry = {"name": name.strip() or mcp_name(cli.info.get("name")), "url": url, "token": token}
+    save_settings([m for m in SAVED_MCP if m["url"] != url] + [entry]); ss.mcp_pool.pop(url, None)
+    scan.clear(); return None
+
 with st.sidebar:
-    state, MODELS = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]
-    ids = [x.get("id") for x in MODELS if x.get("id")]                  # every model the server is running right now
-    if ss.model not in ids: ss.model = ids[0] if ids else None
-    MODEL = ss.model; INFO = next((x for x in MODELS if x.get("id") == MODEL), {})
-    ENGINE = engine_of(SERVER, INFO); prof_name, PROF = thinking_profile(SERVER, INFO, MODEL, ENGINE)
+    LLMS, FOUND_MCP = scan()
+    if not LLMS: scan.clear()                         # nothing yet: look again on the next poll, not in 30 s
+    choices = {f"{s['base']}|{m['id']}": (s["base"], m) for s in LLMS for m in s["models"] if m.get("id")}
+    if ss.model not in choices: ss.model = next(iter(choices), None)
+    BASE, INFO = choices.get(ss.model, (None, {})); MODEL = INFO.get("id")
+    ENGINE = engine_of(INFO); prof_name, PROF = thinking_profile(BASE, INFO, MODEL, ENGINE)
+    PASSBACK = ENGINES[ENGINE]["passback"]                              # the field earlier reasoning goes back in
+    ok = bool(choices); dot, label = ("ok", "ready") if ok else ("warn", "no inference server running on this machine yet")
     st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{TITLE}</div>', unsafe_allow_html=True)
-    if len(ids) > 1:
-        pick = st.selectbox("Model", ids, index=ids.index(MODEL), key="model_ctl", label_visibility="collapsed")
-        if pick != MODEL: ss.model = pick; ss.msgs = []; st.rerun()
-    shown = ENGINES[ENGINE]["label"] if len(ids) > 1 else f"{MODEL} · {ENGINES[ENGINE]['label']}" if MODEL else label   # the dropdown already names the model
+    if len(choices) > 1:                              # every model running on this box, from every server found
+        several = len(LLMS) > 1
+        pick = st.selectbox("Model", list(choices), index=list(choices).index(ss.model), key="model_ctl", label_visibility="collapsed",
+                            format_func=lambda k: choices[k][1]["id"] + (f" · {ENGINES[engine_of(choices[k][1])]['label']}" if several else ""))
+        if pick != ss.model: ss.model = pick; ss.msgs = []; st.rerun()
+    shown = ENGINES[ENGINE]["label"] if len(choices) > 1 else f"{MODEL} · {ENGINES[ENGINE]['label']}" if MODEL else label   # the dropdown already names the model
     st.markdown(f'<div class="model">{shown}</div>', unsafe_allow_html=True)
-    if not ok:                                    # keep polling so the page turns green by itself when the server comes up
+    if not ok:                                    # keep polling so the page turns green by itself when a server comes up
         st.caption("checking again in 10 s")
         time.sleep(10); st.rerun()
     st.markdown('<div class="section">Settings</div>', unsafe_allow_html=True)
     with st.expander("System prompt" + (" ●" if ss.system.strip() else ""), expanded=False):
         ss.system = st.text_area("System prompt", ss.system, height=120, label_visibility="collapsed")
     if PROF["effort"]:
-        levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]   # "Off" = thinking disabled, where the family supports it
-        if ss.effort not in levels: ss.effort = PROF["effort_default"]             # levels differ per profile
+        levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]   # "Off" = thinking disabled, where the model supports it
+        if ss.effort not in levels: ss.effort = PROF["effort_default"]             # levels differ per model
         eff = st.segmented_control("Thinking level", levels, default=ss.effort, key=f"effort_ctl_{prof_name}_{'_'.join(levels)}",
                                    format_func=lambda v: EFFORT_LABEL.get(v, v.capitalize()))
         if eff: ss.effort = eff
@@ -250,13 +371,38 @@ with st.sidebar:
     ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
     ss.show_meta = st.toggle("Show timing details", ss.show_meta)
     ss.raw = st.toggle("Raw view", ss.raw)
-    # One toggle per [[mcp]] server, all off by default and greyed out until they can work, with the reason in the tooltip.
-    no_cfg = "Add an [[mcp]] block with name, url and token to servers.toml"
-    for m in MCP_SERVERS or [{"name": "Web-MCP"}]:
-        why = no_cfg if not (m.get("url") and m.get("token")) else (None if PASSBACK_KEY(SERVER, ENGINE) else
-              "Unknown engine: set engine (vllm, splash, ninfer or llama-server) or reasoning_key in servers.toml")
-        if why: ss.mcp_on[m["name"]] = False
-        ss.mcp_on[m["name"]] = st.toggle(m["name"], ss.mcp_on.get(m["name"], False), disabled=bool(why), help=why, key=f"mcp_{m['name']}")
+    # MCP: one toggle per usable server, all off by default. Saved ones (settings.toml) plus any on this box that need no
+    # token. A local one that needs a token waits under "MCP servers" until it is given one.
+    found = {m["url"]: m for m in FOUND_MCP}
+    is_local = lambda u: urllib.parse.urlsplit(u).hostname in ("127.0.0.1", "localhost", "::1")
+    MCP_LIST = [m for m in SAVED_MCP] + [{"name": f["name"], "url": u} for u, f in found.items() if not f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
+    locked = [u for u, f in found.items() if f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
+    for m in MCP_LIST:
+        why = ("Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
+               None if ENGINES[ENGINE]["passback"] else "Tools need a recognised engine (vLLM, Splash, NInfer, llama-server)")
+        if why: ss.mcp_on[m["url"]] = False
+        ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], False), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
+    with st.expander("MCP servers" + (f" · {len(locked)} found" if locked else ""), expanded=bool(locked)):
+        for u in locked:
+            port = urllib.parse.urlsplit(u).port
+            tok = st.text_input(f"Found on port {port}: its token", type="password", key=f"tok_{u}")
+            if st.button("Save", key=f"save_{u}", disabled=not tok):
+                err = add_mcp(u, tok)
+                if err: st.error(err)
+                else: st.rerun()
+        st.caption("Add an MCP server")
+        n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
+        u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
+        t = st.text_input("Token", type="password", key="add_token")
+        if st.button("Add", key="add_btn", disabled=not (u and t)):
+            err = add_mcp(u.strip(), t, n)
+            if err: st.error(err)
+            else:
+                for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
+                st.rerun()
+        for m in SAVED_MCP:
+            if st.button(f"Remove {m['name']}", key=f"rm_{m['url']}", icon=":material/delete:"):
+                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]]); ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl",
                                 format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:", label_visibility="collapsed")
     if mode and mode != ss.mode: ss.mode = mode; st.rerun()
@@ -325,18 +471,18 @@ if sub:
         if PROF["thinking_toggle"] and not ss.thinking: think = {"reasoning_effort": "none"}
         elif PROF["effort"] and ss.effort != "off": think = {"reasoning_effort": ss.effort}
     tools, dispatch = [], {}          # every enabled server's tools in one list; dispatch maps a tool name to its client and arg defaults
-    for m in MCP_SERVERS:
-        if not ss.mcp_on.get(m["name"]): continue
+    for m in MCP_LIST:
+        if not ss.mcp_on.get(m["url"]): continue
         try:
-            cli = ss.mcp_pool.get(m["name"])
-            if cli is None: cli = ss.mcp_pool[m["name"]] = MCP(m["url"], m["token"], int(m.get("timeout", 120)))
+            cli = ss.mcp_pool.get(m["url"])
+            if cli is None: cli = ss.mcp_pool[m["url"]] = MCP(m["url"], m.get("token"), int(m.get("timeout", 300)))
             if not hasattr(cli, "listed"): cli.listed = openai_tools(cli.tools())
             for t in cli.listed:
                 name = t["function"]["name"]
-                if name in dispatch: continue                                  # first server named in servers.toml wins a clash
+                if name in dispatch: continue                                  # the server listed first in the sidebar wins a clash
                 dispatch[name] = (cli, {**TOOL_ARG_DEFAULTS.get(name, {}), **(m.get("tool_defaults") or {}).get(name, {})})
                 tools.append(t)
-        except Exception as e: ss.mcp_pool.pop(m["name"], None); st.warning(f"{m['name']} unavailable: {e}")
+        except Exception as e: ss.mcp_pool.pop(m["url"], None); st.warning(f"{m['name']} unavailable: {e}")
     tools = tools or None
 
     h0, q0 = cache_counters(BASE, ENGINE)
@@ -361,11 +507,11 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
                 if m is pending and not m.get("rounds"): continue        # the turn being generated: only its finished tool rounds go on the wire
                 for r in m.get("rounds", []):
                     am = {"role": "assistant", "content": "", "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in r["calls"]]}
-                    if r.get("reasoning") and PASSBACK_KEY(SERVER, ENGINE): am[PASSBACK_KEY(SERVER, ENGINE)] = r["reasoning"]
+                    if r.get("reasoning") and PASSBACK: am[PASSBACK] = r["reasoning"]
                     w.append(am); w += [{"role": "tool", "tool_call_id": c["id"], "content": c.get("result") or ""} for c in r["calls"]]
                 if m is not pending and (m.get("content") or not m.get("rounds")):
                     am = {"role": "assistant", "content": m.get("content") or ""}
-                    if m.get("reasoning") and PASSBACK_KEY(SERVER, ENGINE): am[PASSBACK_KEY(SERVER, ENGINE)] = m["reasoning"]
+                    if m.get("reasoning") and PASSBACK: am[PASSBACK] = m["reasoning"]
                     w.append(am)
             else: w.append({"role": m["role"], "content": m["content"]})
         return w

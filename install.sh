@@ -2,9 +2,9 @@
 # Install Local Chat as a service on this box: systemd on Linux, a launch agent on macOS.
 #   bash install.sh            # port 80, or 8501 if 80 is taken
 #   PORT=9000 bash install.sh  # any other port
-# Steps: install streamlit (uv if present, else pip --user), create servers.toml from the example if missing,
-# then render the service for this user/dir and start it. Linux: the sudo part is printed as it runs.
-# macOS: no sudo; the agent runs as you, starts at login and restarts if it stops.
+# Steps: install streamlit (uv if present, else pip --user), then render the service for this user/dir and start it.
+# Nothing to configure: the app finds the inference and MCP servers on this box by itself.
+# Linux: the sudo part is printed as it runs. macOS: no sudo; the agent runs as you, starts at login, restarts if it stops.
 set -e
 DIR=$(cd "$(dirname "$0")" && pwd); UNIT=local-chat
 MAC_LABEL=com.github.mike-nott.local-chat; MAC_PLIST="$HOME/Library/LaunchAgents/$MAC_LABEL.plist"; MAC_LOG="$HOME/Library/Logs/local-chat.log"
@@ -31,8 +31,7 @@ else
   python3 -m pip install --user -r "$DIR/requirements.txt" >/dev/null
 fi
 STREAMLIT=$(command -v streamlit || echo "$HOME/.local/bin/streamlit")
-[ -f "$DIR/servers.toml" ] || cp "$DIR/servers.example.toml" "$DIR/servers.toml"
-echo "streamlit: $STREAMLIT"; echo "config:    $DIR/servers.toml  (edit this for your servers)"; echo
+echo "streamlit: $STREAMLIT"; echo
 
 if [ -n "$MAC" ]; then
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"

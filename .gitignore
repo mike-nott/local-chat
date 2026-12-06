@@ -1,4 +1,6 @@
 servers.toml
+settings.toml
+settings.toml.tmp
 __pycache__/
 *.pyc
 .venv/
