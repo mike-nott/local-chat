@@ -36,7 +36,7 @@ EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize()
 TOOL_ROUNDS = list(range(1, 31))              # Tools → Tool rounds: rounds of tool calls one reply may take (a video render polls
 TOOL_ROUNDS_DEFAULT = 20                      # wait_for_job across several); the round after the last answers without tools
 TOOL_CHARS = [4000, 8000, 12000, 24000, 48000, 96000]                  # Tools → Tool result size: what of one result goes back to the
-TOOL_CHARS_DEFAULT = 12000                    # model. Prompt processing is the slow part on small boxes, so bigger costs time
+TOOL_CHARS_DEFAULT = 24000                    # model. Prompt processing is the slow part on small boxes, so bigger costs time
 LIMIT_NOTE = "Tool limit reached: answer now from what you have, without calling any more tools."
 STATUS_TIMEOUT = 15                           # seconds for an MCP server's server_status (comfy-mcp checks every ComfyUI server)
 
@@ -454,6 +454,7 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 [data-testid="stSidebar"] [data-testid="stExpander"] summary p, [data-testid="stSidebar"] [data-testid="stExpander"] summary span {{
   font-size: 0.82rem !important; font-weight: 500;}}
 .turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
+.turnnote {{color: {P['warn']}; font-size: 0.72rem; margin-top: -0.3rem;}}
 .hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
 /* composer */
 [data-testid="stChatInput"], [data-testid="stChatInput"] > div {{background: {P['input']} !important; border: 1px solid {P['border']} !important;
@@ -625,7 +626,7 @@ def tools_html(rounds):
         if r.get("reasoning"):
             out.append(f'<details style="margin:0.15rem 0"><summary style="{summ}">Thought</summary><div style="{box};font-family:inherit">{esc(r["reasoning"])}</div></details>')
         for c in r.get("calls", []):
-            sig = f"{c['name']}({', '.join(f'{k}={json.dumps(v)[:40]}' for k, v in (c['args'] or {}).items())})"
+            sig = f"{c['name']}({', '.join(f'{k}={json.dumps(v)[:40]}' for k, v in (c['args'] or {}).items())})" + (" · cut" if c.get("cut") else "")
             body = json.dumps(c["args"], indent=1)[:1500] + "\n\n" + (c.get("result") or "…")[:3000]
             out.append(f'<details style="margin:0.15rem 0"><summary style="{summ}">🔧 {html.escape(sig)}</summary><div style="{box}">{esc(body)}</div></details>')
     return "".join(out)          # one HTML block, no blank lines: markdown must not split it
@@ -664,6 +665,7 @@ for m in ss.msgs:
                 if p["type"] == "image_url": st.image(p["image_url"]["url"], width=260)
             st.markdown("\n".join(p["text"] for p in c if p["type"] == "text"))
         else: st.markdown(c)
+        if m.get("limits"): st.markdown(f'<div class="turnnote">{m["limits"]}</div>', unsafe_allow_html=True)
         if m.get("meta") and ss.show_meta: st.markdown(f'<div class="turnmeta">{m["meta"]}</div>', unsafe_allow_html=True)
         if m.get("raw") and ss.raw:
             with st.expander("Raw", expanded=False):
@@ -777,7 +779,7 @@ if sub:
     ss.msgs.append(pending); stats = {}
 
     with st.chat_message("assistant"):
-        t0 = time.time(); first_any = tfirst_content = usage = body = finish = None; ctxt = rtxt = ""
+        t0 = time.time(); first_any = tfirst_content = usage = body = finish = None; ctxt = rtxt = ""; hit_rounds = False
         tools_slot = st.empty(); think_slot = st.empty(); cslot = st.empty()
         try:
             for rnd in range(ss.tool_rounds + 1):
@@ -790,6 +792,7 @@ if sub:
                 rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, pending, stats, rslot, cslot)
                 first_any = first_any or first; tfirst_content = tfirst_content or tfc
                 pending["reasoning"] = rtxt; pending["content"] = ctxt
+                if tools and last: hit_rounds = True          # every round used tools: this turn was told to stop
                 if not calls or last: break                   # a call the server allowed anyway on the last round is not run
                 round_rec = {"reasoning": rtxt, "thought_label": "Thought", "calls": []}   # run the tool calls, record the round, loop
                 for c in calls:
@@ -797,22 +800,28 @@ if sub:
                     except Exception: args = {"_raw": c["args"]}
                     cli, argdef, schema = dispatch.get(c["name"], (None, {}, None))
                     for k, v in argdef.items(): args.setdefault(k, v)
+                    asked = args.get("max_chars")
                     args = fit_args(args, schema, ss.tool_chars)
+                    lowered = str(asked).isdigit() and int(asked) > ss.tool_chars      # it asked for more than the result size
                     round_rec["calls"].append({"id": c["id"], "name": c["name"], "args": args, "result": None})
                     with tools_slot.container(): render_tools(pending["rounds"] + [round_rec], live=True)      # show the call while it runs
                     res, imgs, outs = cli.call(c["name"], args) if cli else (f"tool error: no MCP server offers {c['name']}", [], [])
+                    cut = bool(res) and len(res) > ss.tool_chars
                     res = cut_result(res, ss.tool_chars)
-                    round_rec["calls"][-1].update(result=res, images=imgs, files=outs)
+                    round_rec["calls"][-1].update(result=res, images=imgs, files=outs, cut=cut or lowered)
                 think_slot.empty(); cslot.empty()
                 pending["rounds"].append(round_rec); pending["reasoning"] = ""; pending["content"] = ""
                 with tools_slot.container(): render_tools(pending["rounds"], live=True)
         except Exception as e:
             if not (pending["content"] or pending["rounds"]): ss.msgs.remove(pending)   # nothing came back: don't leave an empty reply
             stop_slot.empty(); st.error(f"Something went wrong: {e}"); st.stop()
-        ctxt, cut = strip_tool_markup(ctxt)
-        if cut:                                       # the model wanted another tool call it couldn't make
-            ctxt = (ctxt + "\n\n" if ctxt else "") + f"*Stopped at the tool limit ({ss.tool_rounds} rounds). Raise Tools → Tool rounds to let it go further.*"
-            cslot.markdown(ctxt)
+        ctxt, wrote_call = strip_tool_markup(ctxt)      # a tool call written as text: it wanted another round it couldn't have
+        if wrote_call: ctxt = ctxt or "*No answer: it stopped at the tool limit while still looking.*"; cslot.markdown(ctxt)
+        n_cut = sum(1 for r in pending["rounds"] for c in r["calls"] if c.get("cut"))
+        limits = " · ".join(x for x in (
+            f"Tool limit reached ({ss.tool_rounds} rounds; raise it under Tools)" if hit_rounds or wrote_call else "",
+            f"{n_cut} result{'s' if n_cut > 1 else ''} cut to {ss.tool_chars // 1000}K" if n_cut else "") if x)
+        if limits: st.markdown(f'<div class="turnnote">{limits}</div>', unsafe_allow_html=True)
         end = time.time(); ct = stats.get("ct", 0)
         thought_s = ((tfirst_content or end) - (first_any or t0)) if rtxt else 0
         label = (f"Thought for {thought_s:.1f}s" if thought_s < 10 else f"Thought for {thought_s:.0f}s") if rtxt else "Thought"
@@ -824,7 +833,7 @@ if sub:
         meta = (f"{(first_any or end) - t0:.1f}s to first token · {ct / max(stats.get('gen_s', 0), 1e-6):.0f} tok/s{cache_pct}"
                 + (f" · {n_calls} tool calls" if n_calls else ""))
         if ss.show_meta: st.markdown(f'<div class="turnmeta">{meta}</div>', unsafe_allow_html=True)
-    pending.update({"content": ctxt, "reasoning": rtxt, "thought_label": label, "meta": meta,
+    pending.update({"content": ctxt, "reasoning": rtxt, "thought_label": label, "meta": meta, "limits": limits,
                     "raw": {"request": elide(body), "response": {"finish_reason": finish, "usage": usage,
                             "completion_tokens_all_rounds": ct, "rounds": len(pending["rounds"]) + 1}}})
     stop_slot.empty(); st.rerun()
