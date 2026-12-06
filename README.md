@@ -2,7 +2,8 @@
 
 A small, stateless chat front-end for local inference servers: [vLLM](https://github.com/vllm-project/vllm),
 [Splash](https://github.com/incoai/splash), [NInfer](https://github.com/Neroued/ninfer) and llama-server. One Python
-file, no database, no accounts, nothing logged. Point it at a server, open it in a browser, talk to the model.
+file, no database, no accounts, nothing logged. Install it on each inference box and it gives that box's model a
+web page: open it in a browser, talk to the model.
 
 ![light](docs/shot-light.png)
 
@@ -17,7 +18,7 @@ reasoning passback, cache-hit %, tools) light up when it recognises the engine.
 - Engine detection from the server's `/v1/models`: vLLM, Splash, NInfer, llama-server. Each gets its thinking
   settings and reasoning passback in the shape it expects. A box that swaps engines is picked up within 30 seconds
 - A Thinking level control per model family: GLM Low/High/Max, Qwen Off/Low/Medium/XHigh, Qwen4 Off/Low/High/XHigh,
-  DeepSeek Off/Low/High/Max. Splash models report their own levels, which are used as-is. Guessed from the model id, or set per server
+  DeepSeek Off/Low/High/Max. Splash models report their own levels, which are used as-is. Guessed from the model id, or set in `servers.toml`
 - Max tokens, temperature, top-p, optional system prompt
 - Timing line per reply: time to first token, tok/s, prefix-cache hit % (from the reply's `cached_tokens`, or vLLM's
   `/metrics` when the reply doesn't carry them)
@@ -25,7 +26,8 @@ reasoning passback, cache-hit %, tools) light up when it recognises the engine.
 - Optional tool calling against any number of MCP servers ([web-mcp](https://github.com/mike-nott/web-mcp) for the
   web, [comfy-mcp](https://github.com/mike-nott/comfy-mcp) for image and video generation); one sidebar toggle each, all off by default.
   Images a tool returns show as previews, and comfy-mcp's full-size results arrive as a Download button in the browser
-- Several servers in one instance with a sidebar picker, and a model picker when a server serves more than one model; light and dark; a status dot that says whether the server is up
+- A model picker when the server is running more than one model, found by itself; light and dark; a status dot that
+  says whether the server is up
 - Zero persistence: conversation lives in the browser session only. Refresh to start over
 
 ## Quick start
@@ -40,10 +42,10 @@ bash run.sh                            # http://<this-host>/ → talks to http:/
 `run.sh` takes port 80, or 8501 when 80 is in use or not allowed (Linux keeps ports below 1024 for root, so
 there it lands on 8501 unless you use `install.sh`). It prints the port it chose. `bash run.sh 9000` picks one.
 
-A server on another host or port: `CHAT_URL=http://192.168.1.10:8080 bash run.sh`, or create `servers.toml` (next
-section). The old `VLLM_URL` still works.
+A server on another port, such as Splash, NInfer or llama-server on 8080: `CHAT_URL=http://127.0.0.1:8080 bash run.sh`,
+or set `base_url` in `servers.toml` (next section). The old `VLLM_URL` still works.
 
-## Configure servers
+## Configure
 
 ```bash
 cp servers.example.toml servers.toml
@@ -51,22 +53,14 @@ cp servers.example.toml servers.toml
 
 ```toml
 title = "Local Chat"
-
-[[servers]]
-name = "Splash box"
-base_url = "http://192.168.1.10:8080"
-
-[[servers]]
-name = "NInfer box"
-base_url = "http://192.168.1.11:8080"
+base_url = "http://127.0.0.1:8080"   # the inference server on this box
 engine = "ninfer"        # vllm | splash | ninfer | llama-server | openai — optional, detected if omitted
 profile = "qwen4"        # glm | qwen | qwen4 | deepseek | generic — optional, guessed from the model id if omitted
-
-[[servers]]
-name = "GLM box"
-base_url = "http://192.168.1.12:8000"
-profile = "glm"
 ```
+
+Every model the server lists in `/v1/models` appears in the sidebar's model picker, re-read every 30 seconds.
+Switching model starts a new conversation. A `servers.toml` from before this change, with `[[servers]]` blocks, still
+works: the first block is used.
 
 The engine decides how the thinking settings are sent and which field earlier reasoning goes back in:
 

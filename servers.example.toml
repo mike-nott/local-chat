@@ -1,6 +1,11 @@
-# Local Chat — copy to servers.toml and edit. Without a servers.toml the app talks to http://127.0.0.1:8000
-# (or CHAT_URL if set).
-# One [[servers]] block per inference server. The first is the default; a picker appears in the sidebar if there are several.
+# Local Chat — copy to servers.toml and edit. Install it on each inference box: it serves that box's own server.
+# Without a servers.toml it talks to http://127.0.0.1:8000 (or CHAT_URL if set).
+title = "Local Chat"
+
+# The inference server on this box. vLLM listens on 8000 by default; Splash, NInfer and llama-server on 8080.
+# If it serves several models, a model picker appears in the sidebar.
+base_url = "http://127.0.0.1:8000"
+
 # engine (optional, read from the server's /v1/models if omitted):
 #   vllm         → thinking settings in chat_template_kwargs, prior reasoning passed back as "reasoning"
 #   splash       → top-level reasoning_effort ("none" = off), passback "reasoning_content"; the Thinking levels
@@ -8,14 +13,18 @@
 #   ninfer       → top-level reasoning_effort ("none" = off), passback "reasoning_content"
 #   llama-server → chat_template_kwargs, passback "reasoning_content"
 #   openai       → anything else: plain chat, no thinking settings, MCP tools off
+# engine = "ninfer"
+
 # profile (optional, guessed from the model id if omitted): the Thinking levels the model family accepts
-#   glm     → Low / High / Max
-#   qwen    → Off / Low / Medium / XHigh   (Qwen3.8)
-#   qwen4   → Off / Low / High / XHigh
-#   deepseek → Off / Low / High / Max   (DeepSeek V4.1)
-#   generic → no Thinking control
+#   glm      → Low / High / Max
+#   qwen     → Off / Low / Medium / XHigh   (Qwen3.8)
+#   qwen4    → Off / Low / High / XHigh
+#   deepseek → Off / Low / High / Max       (DeepSeek V4.1)
+#   generic  → no Thinking control
+# profile = "qwen4"
+
 # reasoning_key (optional): the field prior reasoning is passed back in, overriding the engine's.
-title = "Local Chat"
+# reasoning_key = "reasoning_content"
 
 # Optional: cap how much of a tool result goes back to the model (default 12000 characters).
 # Prompt processing is the slow part on small boxes, so a long page fetch costs more than it is worth.
@@ -24,25 +33,6 @@ title = "Local Chat"
 # Optional: how many tool rounds one reply may take (default 10). A video render polls wait_for_job
 # over several rounds, so lower it only if you want tools kept on a short leash.
 # max_tool_rounds = 10
-
-[[servers]]
-name = "local"
-base_url = "http://127.0.0.1:8000"
-
-# [[servers]]
-# name = "Splash box"
-# base_url = "http://192.168.1.10:8080"
-
-# [[servers]]
-# name = "NInfer box"
-# base_url = "http://192.168.1.11:8080"
-# engine = "ninfer"                    # optional: detected anyway
-# profile = "qwen4"                    # optional: guessed from the model id
-
-# [[servers]]
-# name = "llama-server box"
-# base_url = "http://192.168.1.12:8080"
-# profile = "qwen"
 
 # Optional: MCP tool servers over Streamable HTTP. One [[mcp]] block per server, one sidebar toggle each,
 # all off by default. Any bearer-token MCP endpoint works; these two are what it was built against.

@@ -6,12 +6,14 @@ import streamlit.components.v1 as components
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "servers.toml")
+CFG = {}
 if os.path.exists(CFG_PATH):
     with open(CFG_PATH, "rb") as f: CFG = tomllib.load(f)
-else:                                   # quick start: no servers.toml → one server on localhost (VLLM_URL is the old name)
-    CFG = {"servers": [{"name": "local", "base_url": os.environ.get("CHAT_URL") or os.environ.get("VLLM_URL") or "http://127.0.0.1:8000"}]}
 TITLE = CFG.get("title", "Local Chat")
-SERVERS = CFG["servers"]                      # [{name, base_url, optional engine, profile, reasoning_key}]
+# One install serves the inference server on its own box: base_url, and optionally engine, profile, reasoning_key.
+# A servers.toml from before that still has [[servers]] blocks: the first one is used.
+SERVER = (CFG.get("servers") or [CFG])[0]
+BASE = (SERVER.get("base_url") or os.environ.get("CHAT_URL") or os.environ.get("VLLM_URL") or "http://127.0.0.1:8000").rstrip("/")
 PROFILES = {                                  # what the model family understands; effort = the levels its chat template accepts
     "glm":     dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
     "qwen":    dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),   # Qwen3.8: anything else is a 400
@@ -106,8 +108,8 @@ st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial
 
 ss = st.session_state
 ss.setdefault("msgs", []); ss.setdefault("effort", None); ss.setdefault("temperature", 1.0); ss.setdefault("top_p", 0.95)   # effort: set per profile below
-ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", False); ss.setdefault("server", SERVERS[0]["name"]); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
-ss.setdefault("model_pick", {})                                   # server name → chosen model id
+ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", False); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
+ss.setdefault("model", None)                                      # chosen model id, when the server serves several
 ss.setdefault("mode", "dark" if st.query_params.get("dark") else "light")
 
 LIGHT = dict(bg="#ffffff", side="#f7f7f8", text="#1f1f1f", muted="#8a8a8a", bubble="#f0f0f0", input="#ffffff", border="#e4e4e7", accent="#3f3f46", accent_fg="#ffffff", card="#ffffff", ctl="#9a9a9a")
@@ -218,19 +220,15 @@ def cache_counters(base, engine):
     return h, q
 
 with st.sidebar:
-    SRV = next(x for x in SERVERS if x["name"] == ss.server); BASE = SRV["base_url"].rstrip("/")
     state, MODELS = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]
-    ids = [x.get("id") for x in MODELS if x.get("id")]                  # a server can serve several models: one is picked per server
-    if ss.model_pick.get(ss.server) not in ids: ss.model_pick[ss.server] = ids[0] if ids else None
-    MODEL = ss.model_pick[ss.server]; INFO = next((x for x in MODELS if x.get("id") == MODEL), {})
-    ENGINE = engine_of(SRV, INFO); prof_name, PROF = thinking_profile(SRV, INFO, MODEL, ENGINE)
+    ids = [x.get("id") for x in MODELS if x.get("id")]                  # every model the server is running right now
+    if ss.model not in ids: ss.model = ids[0] if ids else None
+    MODEL = ss.model; INFO = next((x for x in MODELS if x.get("id") == MODEL), {})
+    ENGINE = engine_of(SERVER, INFO); prof_name, PROF = thinking_profile(SERVER, INFO, MODEL, ENGINE)
     st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{TITLE}</div>', unsafe_allow_html=True)
-    if len(SERVERS) > 1:
-        pick = st.selectbox("Server", [x["name"] for x in SERVERS], index=[x["name"] for x in SERVERS].index(ss.server), label_visibility="collapsed")
-        if pick != ss.server: ss.server = pick; ss.msgs = []; st.rerun()
     if len(ids) > 1:
-        mpick = st.selectbox("Model", ids, index=ids.index(MODEL), key=f"model_{ss.server}", label_visibility="collapsed")
-        if mpick != MODEL: ss.model_pick[ss.server] = mpick; ss.msgs = []; st.rerun()
+        pick = st.selectbox("Model", ids, index=ids.index(MODEL), key="model_ctl", label_visibility="collapsed")
+        if pick != MODEL: ss.model = pick; ss.msgs = []; st.rerun()
     shown = ENGINES[ENGINE]["label"] if len(ids) > 1 else f"{MODEL} · {ENGINES[ENGINE]['label']}" if MODEL else label   # the dropdown already names the model
     st.markdown(f'<div class="model">{shown}</div>', unsafe_allow_html=True)
     if not ok:                                    # keep polling so the page turns green by itself when the server comes up
@@ -255,8 +253,8 @@ with st.sidebar:
     # One toggle per [[mcp]] server, all off by default and greyed out until they can work, with the reason in the tooltip.
     no_cfg = "Add an [[mcp]] block with name, url and token to servers.toml"
     for m in MCP_SERVERS or [{"name": "Web-MCP"}]:
-        why = no_cfg if not (m.get("url") and m.get("token")) else (None if PASSBACK_KEY(SRV, ENGINE) else
-              "Unknown engine: set engine (vllm, splash, ninfer or llama-server) or reasoning_key for this server in servers.toml")
+        why = no_cfg if not (m.get("url") and m.get("token")) else (None if PASSBACK_KEY(SERVER, ENGINE) else
+              "Unknown engine: set engine (vllm, splash, ninfer or llama-server) or reasoning_key in servers.toml")
         if why: ss.mcp_on[m["name"]] = False
         ss.mcp_on[m["name"]] = st.toggle(m["name"], ss.mcp_on.get(m["name"], False), disabled=bool(why), help=why, key=f"mcp_{m['name']}")
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl",
@@ -363,11 +361,11 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
                 if m is pending and not m.get("rounds"): continue        # the turn being generated: only its finished tool rounds go on the wire
                 for r in m.get("rounds", []):
                     am = {"role": "assistant", "content": "", "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in r["calls"]]}
-                    if r.get("reasoning") and PASSBACK_KEY(SRV, ENGINE): am[PASSBACK_KEY(SRV, ENGINE)] = r["reasoning"]
+                    if r.get("reasoning") and PASSBACK_KEY(SERVER, ENGINE): am[PASSBACK_KEY(SERVER, ENGINE)] = r["reasoning"]
                     w.append(am); w += [{"role": "tool", "tool_call_id": c["id"], "content": c.get("result") or ""} for c in r["calls"]]
                 if m is not pending and (m.get("content") or not m.get("rounds")):
                     am = {"role": "assistant", "content": m.get("content") or ""}
-                    if m.get("reasoning") and PASSBACK_KEY(SRV, ENGINE): am[PASSBACK_KEY(SRV, ENGINE)] = m["reasoning"]
+                    if m.get("reasoning") and PASSBACK_KEY(SERVER, ENGINE): am[PASSBACK_KEY(SERVER, ENGINE)] = m["reasoning"]
                     w.append(am)
             else: w.append({"role": m["role"], "content": m["content"]})
         return w
