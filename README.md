@@ -141,7 +141,7 @@ collapsed **Tools · N calls** row above the reply.
 
 Two settings at the top of **Tools** set the limits:
 
-- **Tool rounds** (1–30, default 10): rounds of tool calls one reply may take; a video render polls `wait_for_job` over
+- **Tool rounds** (1–30, default 20): rounds of tool calls one reply may take; a video render polls `wait_for_job` over
   several. After the last, the model gets one more turn with the tools still listed but `tool_choice: none` and a note
   to answer from what it has, so it ends with an answer rather than a half-made call. If a model writes a tool call as
   plain text anyway, it is removed from the answer and a note says the limit was reached.
