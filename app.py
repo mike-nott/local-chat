@@ -475,6 +475,7 @@ pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}} pre code, 
 [data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] span, [data-testid="stText"] {{color: {P['text']} !important; opacity: 1 !important;}}
 [data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
 .st-key-headtags {{display: none;}}
+[data-testid="InputInstructions"] {{display: none !important;}}   /* "Press Enter to apply" under text boxes */
 /* phones: room for the notch and home bar when opened from the home screen, 16px text boxes so iOS doesn't zoom,
    and touch targets of about 40px */
 [data-testid="stBottom"] > div {{padding-bottom: env(safe-area-inset-bottom);}}
@@ -527,6 +528,20 @@ def add_mcp(url, token, name=""):
     entry = {"name": name.strip() or mcp_name(cli.info.get("name")), "url": url, "token": token}
     save_settings([m for m in SAVED_MCP if m["url"] != url] + [entry]); ss.mcp_pool.pop(url, None)
     scan.clear(); return None
+
+def on_add_mcp():
+    """Add button: runs before the page is drawn, so the boxes can be emptied once the server is saved."""
+    url, token = (ss.get("add_url") or "").strip(), ss.get("add_token") or ""
+    if not (url and token): ss.add_msg = "Enter the server's address and its token."; return
+    if err := add_mcp(url, token, ss.get("add_name") or ""): ss.add_msg = err; return
+    ss.add_name = ss.add_url = ss.add_token = ""; ss.add_msg = None
+
+def on_save_token(url):
+    """Save button of an MCP server found on this box that needs a token."""
+    token = ss.get(f"tok_{url}") or ""
+    if not token: ss[f"tokmsg_{url}"] = "Paste its token first."; return
+    if err := add_mcp(url, token): ss[f"tokmsg_{url}"] = err; return
+    ss[f"tok_{url}"] = ""; ss[f"tokmsg_{url}"] = None
 
 def draw_backends(m, cli, where):
     """The back-end dropdown under one MCP toggle, indented beneath it (styled by .st-key-backend_*)."""
@@ -619,10 +634,9 @@ with st.sidebar:
         ss.tool_chars = st.select_slider("Tool result size", TOOL_CHARS, value=ss.tool_chars, format_func=lambda v: f"{v // 1000}K",
                                          help="Characters of each tool result the model sees. Bigger means fewer repeat calls but slower replies")
         for u in locked:
-            tok = st.text_input(f"MCP server found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
-            if st.button("Save", key=f"save_{u}", disabled=not tok):
-                if err := add_mcp(u, tok): st.error(err)
-                else: st.rerun()
+            st.text_input(f"MCP server found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
+            st.button("Save", key=f"save_{u}", on_click=on_save_token, args=(u,))
+            if ss.get(f"tokmsg_{u}"): st.error(ss[f"tokmsg_{u}"])
         for i, m in enumerate(MCP_LIST):          # every toggle first, so none waits on a connection
             if why[m["url"]]: ss.mcp_on[m["url"]] = False
             with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key=f"mcprow_{i}"):
@@ -633,14 +647,11 @@ with st.sidebar:
                     ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
             slots[m["url"]] = (i, st.empty())
         st.caption("Add an MCP server")
-        n = st.text_input("Name", key="add_name", placeholder="Example MCP")
-        u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
-        t = st.text_input("Token", type="password", key="add_token")
-        if st.button("Add", key="add_btn", disabled=not (u and t)):
-            if err := add_mcp(u.strip(), t, n): st.error(err)
-            else:
-                for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
-                st.rerun()
+        st.text_input("Name", key="add_name", placeholder="Example MCP")
+        st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
+        st.text_input("Token", type="password", key="add_token")
+        st.button("Add", key="add_btn", on_click=on_add_mcp)
+        if ss.get("add_msg"): st.error(ss.add_msg)
     todo = [m for m in MCP_LIST if ss.mcp_on[m["url"]] and m["url"] not in ss.mcp_pool]
     if todo:                                      # connect the enabled ones side by side; a failure is reported when sending
         def attempt(m):
