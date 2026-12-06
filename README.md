@@ -30,7 +30,7 @@ than a full platform.
 - Raw view: the exact request JSON and response summary under each reply
 - Optional tool calling against MCP servers ([web-mcp](https://github.com/mike-nott/web-mcp) for the web,
   [comfy-mcp](https://github.com/mike-nott/comfy-mcp) for image and video generation); one sidebar toggle each, all
-  off by default, and a dropdown for MCP servers with several back ends (comfy-mcp's ComfyUI servers). Images a tool
+  on by default, and a dropdown for MCP servers with several back ends (comfy-mcp's ComfyUI servers). Images a tool
   returns show as previews, and comfy-mcp's full-size results arrive as a Download button
 - Reachable on your tailnet only: it listens on 127.0.0.1 and `install.sh` publishes it with Tailscale serve, so the
   home network can't reach it
@@ -123,7 +123,7 @@ the ComfyUI servers in its config, marked "(offline)" when they don't answer. It
 `use_server`, so it can't change the server behind the dropdown; it can still call `server_status`. Picking a
 server that doesn't answer changes nothing and says so.
 
-Every toggle starts off. A saved local server that isn't running is greyed out, and all of them are when the engine
+Every toggle starts on. A saved local server that isn't running is greyed out, and all of them are when the engine
 is not recognised. Turn on as many as you like: their tools are merged into one list and passed as OpenAI `tools`
 with `tool_choice: auto`; if two servers export the same tool name, the one higher in the sidebar wins. Streamed tool
 calls go back over MCP Streamable HTTP as `role: tool` messages, up to 10 rounds (a video render polls `wait_for_job`

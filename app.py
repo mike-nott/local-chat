@@ -285,7 +285,7 @@ st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial
 
 ss = st.session_state
 ss.setdefault("msgs", []); ss.setdefault("effort", None); ss.setdefault("temperature", 1.0); ss.setdefault("top_p", 0.95)   # effort: set per profile below
-ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", False); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
+ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", True); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
 ss.setdefault("model", None)                                      # chosen model id, when the server serves several
 ss.setdefault("mode", "dark" if st.query_params.get("dark") else "light")
 
@@ -403,7 +403,7 @@ with st.sidebar:
     ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
     ss.show_meta = st.toggle("Show timing details", ss.show_meta)
     ss.raw = st.toggle("Raw view", ss.raw)
-    # MCP: one toggle per usable server, all off by default. Saved ones (settings.toml) plus any on this box that need no
+    # MCP: one toggle per usable server, all on by default. Saved ones (settings.toml) plus any on this box that need no
     # token. A local one that needs a token waits under "MCP servers" until it is given one.
     found = {m["url"]: m for m in FOUND_MCP}
     is_local = lambda u: urllib.parse.urlsplit(u).hostname in ("127.0.0.1", "localhost", "::1")
@@ -413,7 +413,7 @@ with st.sidebar:
         why = ("Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
                None if ENGINES[ENGINE]["passback"] else "Tools need a recognised engine (vLLM, Splash, NInfer, llama-server)")
         if why: ss.mcp_on[m["url"]] = False
-        ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], False), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
+        ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
         if ss.mcp_on[m["url"]]:                   # a server with several back ends (comfy-mcp's ComfyUI servers): pick one here
             try: cli = mcp_client(m)
             except Exception: cli = None                  # the send path reports it
