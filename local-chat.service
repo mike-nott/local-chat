@@ -1,7 +1,7 @@
 # Rendered by install.sh (placeholders: __USER__, __DIR__, __STREAMLIT__, __PORT__). Port 80 works without root
 # because of AmbientCapabilities; for ports >= 1024 the capability line is harmless.
 [Unit]
-Description=vllm-chat (Streamlit front-end for local vLLM)
+Description=Local Chat (Streamlit front-end for local inference servers)
 After=network-online.target
 Wants=network-online.target
 

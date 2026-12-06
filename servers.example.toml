@@ -1,12 +1,20 @@
-# vllm-chat — copy to servers.toml and edit. Without a servers.toml the app talks to http://127.0.0.1:8000.
-# One [[servers]] block per vLLM server. The first is the default; a picker appears in the sidebar if there are several.
-# profile (optional, guessed from the model id if omitted):
-#   glm     → Reasoning effort Low/High/Max (chat_template_kwargs.reasoning_effort), prior reasoning passed back
-#   qwen    → Thinking on/off toggle        (chat_template_kwargs.enable_thinking),  prior reasoning passed back
-#   generic → plain OpenAI chat, no template kwargs
-# reasoning_key (optional): the field prior reasoning is passed back in, overriding the profile's default of
-#   "reasoning". llama-server wants "reasoning_content". Streaming reads either field, so this is only for passback.
-title = "vLLM"
+# Local Chat — copy to servers.toml and edit. Without a servers.toml the app talks to http://127.0.0.1:8000
+# (or CHAT_URL if set).
+# One [[servers]] block per inference server. The first is the default; a picker appears in the sidebar if there are several.
+# engine (optional, read from the server's /v1/models if omitted):
+#   vllm         → thinking settings in chat_template_kwargs, prior reasoning passed back as "reasoning"
+#   splash       → top-level reasoning_effort ("none" = off), passback "reasoning_content"; the Thinking levels
+#                  come from the model itself
+#   ninfer       → top-level reasoning_effort ("none" = off), passback "reasoning_content"
+#   llama-server → chat_template_kwargs, passback "reasoning_content"
+#   openai       → anything else: plain chat, no thinking settings, MCP tools off
+# profile (optional, guessed from the model id if omitted): the Thinking levels the model family accepts
+#   glm     → Low / High / Max
+#   qwen    → Off / Low / Medium / XHigh   (Qwen3.8)
+#   qwen4   → Off / Low / High / XHigh
+#   generic → no Thinking control
+# reasoning_key (optional): the field prior reasoning is passed back in, overriding the engine's.
+title = "Local Chat"
 
 # Optional: cap how much of a tool result goes back to the model (default 12000 characters).
 # Prompt processing is the slow part on small boxes, so a long page fetch costs more than it is worth.
@@ -19,19 +27,21 @@ title = "vLLM"
 [[servers]]
 name = "local"
 base_url = "http://127.0.0.1:8000"
-# profile = "generic"
 
 # [[servers]]
-# name = "GLM box"
-# base_url = "http://192.168.1.10:8000"
-# profile = "glm"
+# name = "Splash box"
+# base_url = "http://192.168.1.10:8080"
 
-# llama-server speaks the same OpenAI API but names the reasoning field differently:
+# [[servers]]
+# name = "NInfer box"
+# base_url = "http://192.168.1.11:8080"
+# engine = "ninfer"                    # optional: detected anyway
+# profile = "qwen4"                    # optional: guessed from the model id
+
 # [[servers]]
 # name = "llama-server box"
-# base_url = "http://192.168.1.11:8080"
+# base_url = "http://192.168.1.12:8080"
 # profile = "qwen"
-# reasoning_key = "reasoning_content"
 
 # Optional: MCP tool servers over Streamable HTTP. One [[mcp]] block per server, one sidebar toggle each,
 # all off by default. Any bearer-token MCP endpoint works; these two are what it was built against.

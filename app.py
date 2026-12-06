@@ -1,5 +1,5 @@
-# vllm-chat — a small, stateless Streamlit front-end for local vLLM (OpenAI-compatible) servers.
-# https://github.com/mike-nott/vllm-chat
+# Local Chat — a small, stateless Streamlit front-end for local inference servers (vLLM, Splash, NInfer, llama-server).
+# https://github.com/mike-nott/local-chat
 # Stateless: session memory only, no files, no telemetry. Config: servers.toml next to this file.
 import base64, json, os, re, time, tomllib, urllib.parse, requests, streamlit as st
 import streamlit.components.v1 as components
@@ -8,16 +8,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "servers.toml")
 if os.path.exists(CFG_PATH):
     with open(CFG_PATH, "rb") as f: CFG = tomllib.load(f)
-else:                                   # quick start: no servers.toml → vLLM on localhost
-    CFG = {"title": "vLLM", "servers": [{"name": "local vLLM", "base_url": os.environ.get("VLLM_URL", "http://127.0.0.1:8000")}]}
-SERVERS = CFG["servers"]                      # [{name, base_url, profile}]
+else:                                   # quick start: no servers.toml → one server on localhost (VLLM_URL is the old name)
+    CFG = {"servers": [{"name": "local", "base_url": os.environ.get("CHAT_URL") or os.environ.get("VLLM_URL") or "http://127.0.0.1:8000"}]}
+TITLE = CFG.get("title", "Local Chat")
+SERVERS = CFG["servers"]                      # [{name, base_url, optional engine, profile, reasoning_key}]
 PROFILES = {                                  # what the model family understands; effort = the levels its chat template accepts
-    "glm":     dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False, passback="reasoning"),
-    "qwen":    dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True,  passback="reasoning"),   # Qwen3.8: anything else is a 400
-    "generic": dict(effort=None,                       effort_default=None,     thinking_toggle=False, passback=None),
+    "glm":     dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
+    "qwen":    dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),   # Qwen3.8: anything else is a 400
+    "qwen4":   dict(effort=["low", "high", "xhigh"],   effort_default="high",   thinking_toggle=True),   # Qwen4 template: off/low/high/xhigh
+    "generic": dict(effort=None,                       effort_default=None,     thinking_toggle=False),
 }
+# How each engine takes the thinking settings and which field prior reasoning goes back in.
+#   kwargs: chat_template_kwargs {reasoning_effort, enable_thinking}   top: top-level reasoning_effort, "none" = off
+ENGINES = {
+    "vllm":         dict(label="vLLM",         thinking="kwargs", passback="reasoning"),
+    "llama-server": dict(label="llama-server", thinking="kwargs", passback="reasoning_content"),
+    "splash":       dict(label="Splash",       thinking="top",    passback="reasoning_content"),
+    "ninfer":       dict(label="NInfer",       thinking="top",    passback="reasoning_content"),
+    "openai":       dict(label="OpenAI API",   thinking=None,     passback=None),   # anything else: plain chat, no thinking settings
+}
+OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "llamacpp": "llama-server"}   # /v1/models owned_by → engine
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
-PASSBACK_KEY = lambda srv, prof: srv.get("reasoning_key") or prof["passback"]   # servers.toml reasoning_key overrides the profile (llama-server: "reasoning_content")
+PASSBACK_KEY = lambda srv, eng: srv.get("reasoning_key") or ENGINES[eng]["passback"]   # servers.toml reasoning_key overrides the engine's field
 def mcp_servers(cfg):
     """[[mcp]] blocks, one sidebar toggle each. A legacy single [mcp] table still works."""
     raw = cfg.get("mcp") or []
@@ -34,7 +46,7 @@ class MCP:
         import itertools
         self.url, self.n, self.sid, self.timeout = url, itertools.count(1), None, timeout
         self.h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "vllm-chat", "version": "1"}})
+        self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}})
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
     def _post(self, payload):
         h = dict(self.h)
@@ -89,7 +101,7 @@ def elide(body):
             for p in m["content"]:
                 if p.get("type") == "image_url": p["image_url"] = {"url": f"<image {len(p['image_url']['url']) * 3 // 4 // 1024} KB>"}
     return b
-st.set_page_config(page_title=CFG.get("title", "vLLM"), page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
+st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 
 ss = st.session_state
 ss.setdefault("msgs", []); ss.setdefault("effort", None); ss.setdefault("temperature", 1.0); ss.setdefault("top_p", 0.95)   # effort: set per profile below
@@ -156,25 +168,46 @@ code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCod
 </style>""", unsafe_allow_html=True)
 
 @st.cache_data(ttl=30)
-def model_id(base):
-    return requests.get(f"{base}/v1/models", timeout=5).json()["data"][0]["id"]
+def model_info(base):
+    """The first /v1/models entry. Re-read every 30 s, so a box that swaps engines is picked up without a restart."""
+    return requests.get(f"{base}/v1/models", timeout=5).json()["data"][0]
 
 def probe(base):
-    """(state, model_id). state: ready | starting | offline. Decided from HOW the request fails, not just that it failed:
+    """(state, model info). state: ready | starting | offline. Decided from HOW the request fails, not just that it failed:
     a refused connection means the host answers but nothing listens on the port yet (vLLM only opens it after the
     engine has loaded, ~6 min on a Spark); a timeout / no route / DNS failure means the box itself is unreachable;
     an HTTP error or a read timeout means the process is up but not serving yet."""
     try:
-        return "ready", model_id(base)
+        return "ready", model_info(base)
     except requests.exceptions.ConnectionError as e:
-        return ("starting", None) if "refused" in str(e).lower() else ("offline", None)
+        return ("starting", {}) if "refused" in str(e).lower() else ("offline", {})
     except Exception:
-        return "starting", None
+        return "starting", {}
+
+def engine_of(srv, info):
+    """servers.toml engine wins (a misspelt one is ignored); otherwise what /v1/models says (owned_by), else plain OpenAI API."""
+    return srv.get("engine") if srv.get("engine") in ENGINES else OWNED_BY.get(str(info.get("owned_by", "")).lower(), "openai")
+
+def thinking_profile(srv, info, model, engine):
+    """(name, profile). A Splash model lists its own effort levels in /v1/models; otherwise the profile set in
+    servers.toml, else one guessed from the model id."""
+    m = (model or "").lower()
+    name = srv.get("profile") or ("glm" if "glm" in m else "qwen4" if "qwen4" in m else "qwen" if "qwen" in m else "generic")
+    prof = dict(PROFILES.get(name, PROFILES["generic"]))
+    r = info.get("reasoning") if engine == "splash" and not srv.get("profile") else None
+    if isinstance(r, dict):
+        if r.get("thinks") is False: return "splash", PROFILES["generic"]
+        if r.get("efforts"):
+            name, prof = "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
+    if not ENGINES[engine]["thinking"]: prof = PROFILES["generic"]   # unknown engine: send nothing it might reject
+    return name, prof
 
 STATUS = {"ready": ("ok", "server ready"), "starting": ("warn", "server starting up"), "offline": ("bad", "server offline")}
 
-def cache_counters(base):
+def cache_counters(base, engine):
+    """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
     h = q = 0.0
+    if engine != "vllm": return h, q
     try:
         for ln in requests.get(f"{base}/metrics", timeout=5).text.splitlines():
             if ln.startswith("vllm:prefix_cache_hits_total"): h += float(ln.rsplit(" ", 1)[1])
@@ -184,14 +217,13 @@ def cache_counters(base):
 
 with st.sidebar:
     SRV = next(x for x in SERVERS if x["name"] == ss.server); BASE = SRV["base_url"].rstrip("/")
-    state, MODEL = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]
-    prof_name = SRV.get("profile") or ("glm" if "glm" in (MODEL or "").lower() else "qwen" if "qwen" in (MODEL or "").lower() else "generic")   # guess from the model id when not set
-    PROF = PROFILES.get(prof_name, PROFILES["generic"])
-    st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{CFG.get("title", "vLLM")}</div>', unsafe_allow_html=True)
+    state, INFO = probe(BASE); ok = state == "ready"; dot, label = STATUS[state]; MODEL = INFO.get("id")
+    ENGINE = engine_of(SRV, INFO); prof_name, PROF = thinking_profile(SRV, INFO, MODEL, ENGINE)
+    st.markdown(f'<div class="brand"><span class="dot {dot}" title="{label}"></span>{TITLE}</div>', unsafe_allow_html=True)
     if len(SERVERS) > 1:
         pick = st.selectbox("Server", [x["name"] for x in SERVERS], index=[x["name"] for x in SERVERS].index(ss.server), label_visibility="collapsed")
         if pick != ss.server: ss.server = pick; ss.msgs = []; st.rerun()
-    st.markdown(f'<div class="model">{MODEL or label}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="model">{f"{MODEL} · {ENGINES[ENGINE]["label"]}" if MODEL else label}</div>', unsafe_allow_html=True)
     if not ok:                                    # keep polling so the page turns green by itself when the server comes up
         st.caption("checking again in 10 s")
         time.sleep(10); st.rerun()
@@ -201,7 +233,7 @@ with st.sidebar:
     if PROF["effort"]:
         levels = (["off"] if PROF["thinking_toggle"] else []) + PROF["effort"]   # "Off" = thinking disabled, where the family supports it
         if ss.effort not in levels: ss.effort = PROF["effort_default"]             # levels differ per profile
-        eff = st.segmented_control("Thinking level", levels, default=ss.effort, key=f"effort_ctl_{prof_name}",
+        eff = st.segmented_control("Thinking level", levels, default=ss.effort, key=f"effort_ctl_{prof_name}_{'_'.join(levels)}",
                                    format_func=lambda v: EFFORT_LABEL.get(v, v.capitalize()))
         if eff: ss.effort = eff
         ss.thinking = ss.effort != "off"
@@ -214,7 +246,8 @@ with st.sidebar:
     # One toggle per [[mcp]] server, all off by default and greyed out until they can work, with the reason in the tooltip.
     no_cfg = "Add an [[mcp]] block with name, url and token to servers.toml"
     for m in MCP_SERVERS or [{"name": "Web-MCP"}]:
-        why = no_cfg if not (m.get("url") and m.get("token")) else (None if PROF["passback"] else "Not available for the generic profile")
+        why = no_cfg if not (m.get("url") and m.get("token")) else (None if PASSBACK_KEY(SRV, ENGINE) else
+              "Unknown engine: set engine (vllm, splash, ninfer or llama-server) or reasoning_key for this server in servers.toml")
         if why: ss.mcp_on[m["name"]] = False
         ss.mcp_on[m["name"]] = st.toggle(m["name"], ss.mcp_on.get(m["name"], False), disabled=bool(why), help=why, key=f"mcp_{m['name']}")
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl",
@@ -264,7 +297,7 @@ for m in ss.msgs:
             with st.expander("Raw", expanded=False):
                 st.code(json.dumps(m["raw"]["request"], indent=1)[:12000], language="json"); st.code(json.dumps(m["raw"]["response"], indent=1)[:3000], language="json")
 
-sub = st.chat_input(f"Message {CFG.get('title', 'vLLM')}…", accept_file="multiple", file_type=["png", "jpg", "jpeg", "webp"])
+sub = st.chat_input(f"Message {TITLE}…", accept_file="multiple", file_type=["png", "jpg", "jpeg", "webp"])
 if sub:
     hello.empty()
     text, files = (sub.text, sub.files) if hasattr(sub, "text") else (sub, [])
@@ -275,9 +308,15 @@ if sub:
     with st.chat_message("user"):
         for f in files: st.image(f.getvalue(), width=260)
         st.markdown(text)
-    kw = {}
-    if PROF["effort"] and ss.effort != "off": kw["reasoning_effort"] = ss.effort
-    if PROF["thinking_toggle"]: kw["enable_thinking"] = ss.thinking       # a real JSON boolean; the string "false" would leave thinking ON
+    think = {}                        # thinking settings, shaped the way this engine takes them
+    if ENGINES[ENGINE]["thinking"] == "kwargs":
+        kw = {}
+        if PROF["effort"] and ss.effort != "off": kw["reasoning_effort"] = ss.effort
+        if PROF["thinking_toggle"]: kw["enable_thinking"] = ss.thinking   # a real JSON boolean; the string "false" would leave thinking ON
+        if kw: think = {"chat_template_kwargs": kw}
+    elif ENGINES[ENGINE]["thinking"] == "top":                             # Splash, NInfer: OpenAI's own field; enable_thinking too would conflict
+        if PROF["thinking_toggle"] and not ss.thinking: think = {"reasoning_effort": "none"}
+        elif PROF["effort"] and ss.effort != "off": think = {"reasoning_effort": ss.effort}
     tools, dispatch = [], {}          # every enabled server's tools in one list; dispatch maps a tool name to its client and arg defaults
     for m in MCP_SERVERS:
         if not ss.mcp_on.get(m["name"]): continue
@@ -293,7 +332,7 @@ if sub:
         except Exception as e: ss.mcp_pool.pop(m["name"], None); st.warning(f"{m['name']} unavailable: {e}")
     tools = tools or None
 
-    h0, q0 = cache_counters(BASE)
+    h0, q0 = cache_counters(BASE, ENGINE)
     stop_slot = st.empty()
     with stop_slot.container():   # swap the send arrow for a stop square while streaming
         st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
@@ -315,23 +354,24 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
                 if m is pending and not m.get("rounds"): continue        # the turn being generated: only its finished tool rounds go on the wire
                 for r in m.get("rounds", []):
                     am = {"role": "assistant", "content": "", "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in r["calls"]]}
-                    if r.get("reasoning") and PASSBACK_KEY(SRV, PROF): am[PASSBACK_KEY(SRV, PROF)] = r["reasoning"]
+                    if r.get("reasoning") and PASSBACK_KEY(SRV, ENGINE): am[PASSBACK_KEY(SRV, ENGINE)] = r["reasoning"]
                     w.append(am); w += [{"role": "tool", "tool_call_id": c["id"], "content": c.get("result") or ""} for c in r["calls"]]
                 if m is not pending and (m.get("content") or not m.get("rounds")):
                     am = {"role": "assistant", "content": m.get("content") or ""}
-                    if m.get("reasoning") and PASSBACK_KEY(SRV, PROF): am[PASSBACK_KEY(SRV, PROF)] = m["reasoning"]
+                    if m.get("reasoning") and PASSBACK_KEY(SRV, ENGINE): am[PASSBACK_KEY(SRV, ENGINE)] = m["reasoning"]
                     w.append(am)
             else: w.append({"role": m["role"], "content": m["content"]})
         return w
     def stream_once(body, rslot, cslot):
         """One streamed completion. Returns (reasoning, content, tool_calls, finish, usage, t_first, t_first_content)."""
-        rtxt = ctxt = ""; calls = {}; finish = None; usage = None; first = None; tfc = None; stats["rounds"] = stats.get("rounds", 0) + 1
+        rtxt = ctxt = ""; calls = {}; finish = None; usage = None; timings = None; first = None; tfc = None; stats["rounds"] = stats.get("rounds", 0) + 1
         with requests.post(f"{BASE}/v1/chat/completions", json=body, stream=True, timeout=1800) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if not line or not line.startswith(b"data: ") or line.strip() == b"data: [DONE]": continue
                 d = json.loads(line[6:])
                 if d.get("usage"): usage = d["usage"]
+                if isinstance(d.get("timings"), dict): timings = d["timings"]   # NInfer, Splash, llama-server: llama.cpp-style
                 ch = (d.get("choices") or [{}])[0]; de = ch.get("delta", {}) or {}
                 if ch.get("finish_reason"): finish = ch["finish_reason"]
                 rz = de.get("reasoning") or de.get("reasoning_content")          # vLLM: reasoning · llama-server: reasoning_content
@@ -347,6 +387,10 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
                     if fn.get("arguments"): c["args"] += fn["arguments"]
                 if first is None and (rz or de.get("content") or de.get("tool_calls")): first = time.time()
         if first: stats["gen_s"] = stats.get("gen_s", 0) + (time.time() - first); stats["ct"] = stats.get("ct", 0) + (usage or {}).get("completion_tokens", 0)
+        cached = ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens")   # prompt tokens served from the prefix cache
+        if cached is None and timings: cached = timings.get("cache_n")
+        if cached is not None and (usage or {}).get("prompt_tokens"):
+            stats["cached"] = stats.get("cached", 0) + cached; stats["prompt"] = stats.get("prompt", 0) + usage["prompt_tokens"]
         return rtxt, ctxt, [calls[k] for k in sorted(calls)], finish, usage, first, tfc
 
     with st.chat_message("assistant"):
@@ -355,7 +399,7 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
         try:
             for rnd in range(MAX_TOOL_ROUNDS + 1):
                 body = {"model": MODEL, "messages": build_wire(), "temperature": ss.temperature, "top_p": ss.top_p, "max_tokens": ss.max_tokens,
-                        "stream": True, "stream_options": {"include_usage": True}, **({"chat_template_kwargs": kw} if kw else {}),
+                        "stream": True, "stream_options": {"include_usage": True}, **think,
                         **({"tools": tools, "tool_choice": "auto"} if tools and rnd < MAX_TOOL_ROUNDS else {})}
                 with think_slot.container(): rbox = st.expander("Thinking…", expanded=False); rslot = rbox.empty()
                 rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, rslot, cslot)
@@ -382,8 +426,11 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
         end = time.time(); ct = stats.get("ct", 0)
         thought_s = ((tfirst_content or end) - (first_any or t0)) if rtxt else 0
         label = f"Thought for {thought_s:.0f}s" if rtxt else "Thought"
-        h1, q1 = cache_counters(BASE); dq = q1 - q0
-        meta = f"{(first_any or end) - t0:.1f}s to first token · {ct / max(stats.get("gen_s", 0), 1e-6):.0f} tok/s · {100 * (h1 - h0) / dq if dq else 0:.0f}% cached" + (f" · {sum(len(r['calls']) for r in pending['rounds'])} tool calls" if pending["rounds"] else "")
+        h1, q1 = cache_counters(BASE, ENGINE); dq = q1 - q0
+        if stats.get("prompt"): cache_pct = f" · {100 * stats['cached'] / stats['prompt']:.0f}% cached"       # from the replies' own usage
+        elif dq: cache_pct = f" · {100 * (h1 - h0) / dq:.0f}% cached"                                     # vLLM without prompt token details
+        else: cache_pct = ""
+        meta = f"{(first_any or end) - t0:.1f}s to first token · {ct / max(stats.get("gen_s", 0), 1e-6):.0f} tok/s{cache_pct}" + (f" · {sum(len(r['calls']) for r in pending['rounds'])} tool calls" if pending["rounds"] else "")
         meta_slot = st.empty()
         if ss.show_meta: meta_slot.markdown(f'<div class="turnmeta">{meta}</div>', unsafe_allow_html=True)
     pending.update({"content": ctxt, "reasoning": rtxt, "thought_label": label, "meta": meta,
