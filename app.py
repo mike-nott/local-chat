@@ -7,6 +7,7 @@ import base64, html, itertools, json, os, re, socket, subprocess, sys, threading
 from concurrent.futures import ThreadPoolExecutor
 import requests, streamlit as st
 
+VERSION = "1.0"                                          # bump for notable changes, with a matching git tag (v1.0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "settings.toml")
 LEGACY_PATH = os.path.join(HERE, "servers.toml")         # before settings.toml: its MCP entries are carried across once
@@ -55,6 +56,16 @@ def machine_title():
         try: name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=2).stdout.strip()
         except Exception: pass
     return tidy_name(name or socket.gethostname().split(".")[0]) or "Local Chat"
+
+@st.cache_data(ttl=60, show_spinner=False)
+def build_info():
+    """'v1.0 · 85e9bca · 6 Dec': the version, plus the commit and its date when this copy is a git clone (git pull
+    updates them; re-read every minute so a pull shows without a restart)."""
+    def git(*a):
+        try: return subprocess.run(["git", "-C", HERE, *a], capture_output=True, text=True, timeout=3).stdout.strip()
+        except Exception: return ""
+    commit, when = git("rev-parse", "--short", "HEAD"), git("log", "-1", "--format=%cd", "--date=format:%-d %b %Y")
+    return " · ".join(x for x in (f"v{VERSION}", commit, when) if x)
 
 def mcp_name(server_name):
     """comfy-mcp or comfy → Comfy-MCP."""
@@ -270,7 +281,7 @@ def cache_counters(base, engine):
 # ---- MCP client --------------------------------------------------------------------------------------------------------
 class MCP:
     """Minimal MCP Streamable-HTTP client (JSON or SSE responses). Reconnects once if the server forgot the session."""
-    HELLO = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}
+    HELLO = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": VERSION}}
     DOWNLOAD = re.compile(r"^download: comfy://result/(\S+)$", re.M)
 
     def __init__(self, url, token=None, timeout=300):
@@ -455,6 +466,7 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
   font-size: 0.82rem !important; font-weight: 500;}}
 .turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
 .turnnote {{color: {P['warn']}; font-size: 0.72rem; margin-top: -0.3rem;}}
+.version {{color: {P['muted']}; font-size: 0.66rem; margin-top: 0.2rem; opacity: 0.8;}}
 .hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
 .loading {{display: flex; align-items: center; justify-content: center; gap: 0.7rem; margin-top: 26vh; color: {P['muted']}; font-size: 0.9rem;}}
 .loading .ring {{width: 1.1rem; height: 1.1rem; border-radius: 50%; border: 2px solid {P['border']}; border-top-color: {P['ctl']};
@@ -619,6 +631,7 @@ with st.sidebar:
     mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl", label_visibility="collapsed",
                                 format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:")
     if mode and mode != ss.mode: ss.mode = mode; st.rerun()
+    st.markdown(f'<div class="version">{build_info()}</div>', unsafe_allow_html=True)   # which copy this box runs
 
 
 # ---- conversation ------------------------------------------------------------------------------------------------------

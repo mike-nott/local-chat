@@ -206,6 +206,13 @@ listens on `127.0.0.1` and is published on your tailnet only.
   HTTPS certificates must be enabled for the tailnet (admin console → DNS → HTTPS Certificates).
 - Edits to `app.py` not showing: `watchdog` is not installed in the streamlit environment; install it and restart.
 
+## Version
+
+The bottom of the sidebar shows which copy a box runs, e.g. `v1.0 · 85e9bca · 6 Dec 2026`: the version in
+`app.py` (`VERSION`, bumped for notable changes and tagged `v1.0` etc. on GitHub), then the commit and its date from the
+box's own clone, so it stays exact after every `git pull`. The version is also what Local Chat sends MCP servers as
+its client version.
+
 ## Notes
 
 Streamlit 1.68. The look is plain CSS on Streamlit's test ids, so a Streamlit upgrade can move things. It opens in
