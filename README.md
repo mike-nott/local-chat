@@ -159,6 +159,7 @@ listens on `127.0.0.1` and is published on your tailnet only.
 | `local-chat.plist` | macOS launch agent template, rendered by `install.sh` |
 | `install.sh` / `run.sh` | service install / quick start |
 | `requirements.txt` | streamlit, requests, watchdog |
+| `tests/test_logic.py` | offline checks: `python tests/test_logic.py` |
 
 ## Troubleshooting
 
@@ -179,5 +180,5 @@ listens on `127.0.0.1` and is published on your tailnet only.
 
 ## Notes
 
-Streamlit 1.63. The look is plain CSS on Streamlit's test ids, so a Streamlit upgrade can move things. Dark mode is
+Streamlit 1.68. The look is plain CSS on Streamlit's test ids, so a Streamlit upgrade can move things. Dark mode is
 `?dark=1` or the switch at the bottom of the sidebar.

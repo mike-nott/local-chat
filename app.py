@@ -1,26 +1,15 @@
 # Local Chat — a small, stateless Streamlit front-end for the inference server(s) on the box it runs on
-# (vLLM, Splash, NInfer, llama-server, anything OpenAI-compatible). https://github.com/mike-nott/local-chat
+# (vLLM, Splash, NInfer, SGLang, llama-server, anything OpenAI-compatible). https://github.com/mike-nott/local-chat
 # Nothing to configure: it names itself after the machine, finds the inference servers and MCP servers listening on
 # this box, and asks each model what thinking levels it takes. The one file it writes is settings.toml, and only
 # when you add an MCP server or its token in the sidebar. Conversations stay in the browser session.
-import base64, json, os, re, socket, subprocess, sys, threading, time, tomllib, urllib.parse, requests, streamlit as st
-import streamlit.components.v1 as components
+import base64, html, itertools, json, os, re, socket, subprocess, sys, threading, time, tomllib, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+import requests, streamlit as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "settings.toml")
 LEGACY_PATH = os.path.join(HERE, "servers.toml")         # before settings.toml: its MCP entries are carried across once
-
-def machine_title():
-    """The computer's name, tidied: 'spark-1' → 'Spark 1', 'ai-server-1.lan' → 'AI Server 1'."""
-    name = ""
-    if sys.platform == "darwin":
-        try: name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=2).stdout.strip()
-        except Exception: pass
-    name = name or socket.gethostname().split(".")[0]
-    words = [w for w in re.split(r"[-_\s]+", name) if w]
-    return " ".join("AI" if w.lower() == "ai" else w[:1].upper() + w[1:] for w in words) or "Local Chat"
-TITLE = machine_title()
 
 PROFILES = {   # fallback when the server can't show its prompt (NInfer): Thinking levels by model family, matched on the model id
     "glm":      dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
@@ -40,27 +29,58 @@ ENGINES = {
     "openai":       dict(label="OpenAI API",   thinking=None,     passback=None),   # anything else: plain chat, no thinking settings
 }
 OWNED_BY = {"vllm": "vllm", "splash": "splash", "ninfer": "ninfer", "sglang": "sglang", "llamacpp": "llama-server"}   # /v1/models owned_by → engine
+RENDERS = ("vllm", "sglang", "llama-server")  # engines that show the prompt a request would build (level detection)
 EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]          # the OpenAI effort names, lowest first
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
 MAX_TOOL_ROUNDS = 10                          # a video render polls wait_for_job across several rounds
 TOOL_RESULT_MAX_CHARS = 12000                 # cap what goes back to the model: prompt processing is the slow part on small boxes
 TOOL_ARG_DEFAULTS = {"fetch_page": {"max_chars": 10000}}               # per-tool defaults; a saved MCP's tool_defaults adds to these
+STATUS_TIMEOUT = 15                           # seconds for an MCP server's server_status (comfy-mcp checks every ComfyUI server)
 
-# ---- settings.toml: saved MCP servers only (name, url, token, optional timeout and [mcp.tool_defaults.<tool>]) ----
+
+# ---- names -------------------------------------------------------------------------------------------------------
+def tidy_name(name):
+    """'spark-1' → 'Spark 1', 'ai-server-1' → 'AI Server 1', 'MacBook Pro' unchanged."""
+    words = [w for w in re.split(r"[-_\s]+", name or "") if w]
+    return " ".join("AI" if w.lower() == "ai" else w[:1].upper() + w[1:] for w in words)
+
+@st.cache_resource(show_spinner=False)
+def machine_title():
+    """The computer's name, tidied. Read once per process."""
+    name = ""
+    if sys.platform == "darwin":
+        try: name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=2).stdout.strip()
+        except Exception: pass
+    return tidy_name(name or socket.gethostname().split(".")[0]) or "Local Chat"
+
+def mcp_name(server_name):
+    """comfy-mcp or comfy → Comfy-MCP."""
+    words = [w for w in re.split(r"[-_\s]+", server_name or "") if w]
+    if not any(w.lower() == "mcp" for w in words): words.append("MCP")
+    return "-".join("MCP" if w.lower() == "mcp" else w[:1].upper() + w[1:] for w in words)
+
+
+# ---- settings.toml: saved MCP servers only (name, url, token, optional timeout and [mcp.tool_defaults.<tool>]) --------
 def toml_value(v): return json.dumps(v)       # str/int/float/bool: JSON's spelling is valid TOML
 def toml_key(k): return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
-def save_settings(mcps):
-    """Rewrite settings.toml, readable by this user only (it holds tokens)."""
+
+def settings_text(mcps):
     out = ["# Local Chat settings, written by the app: the MCP servers added in the sidebar. Tokens are secrets.", ""]
     for m in mcps:
         out.append("[[mcp]]")
         out += [f"{k} = {toml_value(m[k])}" for k in ("name", "url", "token", "timeout") if m.get(k) is not None]
         for tool, args in (m.get("tool_defaults") or {}).items():
-            out.append(f"[mcp.tool_defaults.{toml_key(tool)}]"); out += [f"{toml_key(k)} = {toml_value(v)}" for k, v in args.items()]
+            out.append(f"[mcp.tool_defaults.{toml_key(tool)}]")
+            out += [f"{toml_key(k)} = {toml_value(v)}" for k, v in args.items()]
         out.append("")
+    return "\n".join(out)
+
+def save_settings(mcps):
+    """Rewrite settings.toml, readable by this user only (it holds tokens)."""
     tmp = SETTINGS_PATH + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: f.write("\n".join(out))
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: f.write(settings_text(mcps))
     os.replace(tmp, SETTINGS_PATH)
+
 def load_settings():
     if not os.path.exists(SETTINGS_PATH) and os.path.exists(LEGACY_PATH):
         with open(LEGACY_PATH, "rb") as f: old = tomllib.load(f).get("mcp") or []
@@ -69,15 +89,9 @@ def load_settings():
         if old: save_settings([{k: m[k] for k in ("name", "url", "token", "timeout", "tool_defaults") if k in m} for m in old])
     if not os.path.exists(SETTINGS_PATH): return []
     with open(SETTINGS_PATH, "rb") as f: return tomllib.load(f).get("mcp") or []
-SAVED_MCP = load_settings()
 
-# ---- what is listening on this box ----
-def mcp_name(server_name):
-    """comfy-mcp or comfy → Comfy-MCP."""
-    words = [w for w in re.split(r"[-_\s]+", server_name or "") if w]
-    if not any(w.lower() == "mcp" for w in words): words.append("MCP")
-    return "-".join("MCP" if w.lower() == "mcp" else w[:1].upper() + w[1:] for w in words)
 
+# ---- what is listening on this box -------------------------------------------------------------------------------------
 def listening_ports():
     """(host, port) for every TCP port something on this machine listens on. Linux: /proc/net/tcp* (any user's);
     macOS: lsof and netstat. A socket bound to one address is reached on that address, everything else on 127.0.0.1."""
@@ -89,27 +103,26 @@ def listening_ports():
             for r in rows:
                 f = r.split()
                 if len(f) > 3 and f[3] == "0A":                                 # 0A = LISTEN
-                    addr, port = f[1].rsplit(":", 1); port = int(port, 16)
+                    addr, port = f[1].rsplit(":", 1)
                     host = socket.inet_ntoa(bytes.fromhex(addr)[::-1]) if len(addr) == 8 else "127.0.0.1"
-                    found.add(("127.0.0.1" if host in ("0.0.0.0", "127.0.0.1") or host.startswith("127.") else host, port))
+                    found.add(("127.0.0.1" if host == "0.0.0.0" or host.startswith("127.") else host, int(port, 16)))
     else:                                     # macOS: lsof sees this user's servers; netstat all users', when it is allowed to
         local = lambda h: h in ("*", "127.0.0.1", "::1", "localhost") or ":" in h
-        try: out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=5).stdout
-        except Exception: out = ""
-        for ln in out.splitlines():
+        def run(cmd):
+            try: return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+            except Exception: return ""
+        for ln in run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"]).splitlines():
             if ln.startswith("n") and ":" in ln:
                 host, port = ln[1:].rsplit(":", 1); host = host.strip("[]")
                 if port.isdigit(): found.add(("127.0.0.1" if local(host) else host, int(port)))
-        try: out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
-        except Exception: out = ""
-        for ln in out.splitlines():
+        for ln in run(["netstat", "-an", "-p", "tcp"]).splitlines():
             f = ln.split()
             if len(f) >= 6 and f[-1] == "LISTEN" and f[0].startswith("tcp"):
                 host, port = f[3].rsplit(".", 1)
                 if port.isdigit(): found.add(("127.0.0.1" if local(host) else host, int(port)))
     return sorted(found, key=lambda x: x[1])
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def silent_ports(): return {}                  # (host, port) → time until which it is skipped: it took a connection, never answered
 
 def look_at(hp):
@@ -122,16 +135,15 @@ def look_at(hp):
         r = requests.get(f"{base}/v1/models", timeout=(0.3, 1.5))
         if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]:
             c = requests.post(f"{base}/v1/chat/completions", json={}, timeout=(0.3, 3))   # an empty request: a chat server
-            if c.status_code not in (404, 405): return "llm", base, d["data"]             # rejects it as incomplete (400/422),
-            return None                                                                  # one without chat (Clef) as unknown
-    except requests.exceptions.ReadTimeout: silent_ports()[hp] = time.time() + 600; return None
+            return ("llm", base, d["data"]) if c.status_code not in (404, 405) else None  # refuses it as incomplete (400/422),
+    except requests.exceptions.ReadTimeout:                                              # one without chat (Clef) as unknown
+        silent_ports()[hp] = time.time() + 600; return None
     except Exception: pass
     try:
         r = requests.get(f"{base}/mcp", timeout=(0.3, 1))
         if r.status_code == 401 and "bearer" in r.headers.get("www-authenticate", "").lower(): return "mcp", f"{base}/mcp", (True, None)
         if r.status_code in (400, 405, 406):                     # an MCP endpoint that wants a POST: one without a token answers initialize
-            i = requests.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26",
-                              "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}},
+            i = requests.post(f"{base}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": MCP.HELLO},
                               headers={"Accept": "application/json, text/event-stream"}, timeout=(0.3, 2))
             if i.ok and (n := re.search(r'"serverInfo"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"', i.text)):
                 return "mcp", f"{base}/mcp", (False, mcp_name(n[1]))
@@ -146,6 +158,8 @@ def scan():
     mcps = [{"url": u, "needs_token": t[0], "name": t[1]} for kind, u, t in hits if kind == "mcp"]
     return llms, mcps
 
+
+# ---- engines and thinking levels ---------------------------------------------------------------------------------------
 def engine_of(info):
     """What /v1/models says the server is (owned_by), else plain OpenAI API."""
     return OWNED_BY.get(str(info.get("owned_by", "")).lower(), "openai")
@@ -159,7 +173,7 @@ def think_params(engine, level, toggle):
     if level in ("off", "on"): return {"chat_template_kwargs": {"enable_thinking": level == "on"}}   # a real JSON boolean
     return {"chat_template_kwargs": {"reasoning_effort": level, **({"enable_thinking": True} if toggle else {})}}
 
-def _render(base, model, engine, params):
+def render_prompt(base, model, engine, params):
     """The prompt (or its tokens) the server builds for one user turn with these thinking settings, None if refused."""
     msg = [{"role": "user", "content": "x"}]
     if engine in ("vllm", "sglang"):
@@ -168,25 +182,24 @@ def _render(base, model, engine, params):
     r = requests.post(f"{base}/apply-template", json={"messages": msg, **params}, timeout=10)   # llama-server
     return r.json().get("prompt") if r.ok else None
 
+def levels_from_renders(render):
+    """Thinking levels from a render(level) function → profile dict, or None if it can't tell. Each effort name is
+    rendered; names that give the same prompt are one level (DeepSeek: minimal = low), names it refuses are dropped.
+    Off exists when turning thinking off changes the prompt. The default is the level the plain prompt matches."""
+    plain, on, off = render(None), render("on"), render("off")
+    if plain is None or on is None: return None
+    groups = {}                                            # prompt → effort names that give it, in EFFORTS order
+    for e in EFFORTS:
+        if (p := render(e)) is not None: groups.setdefault(p, []).append(e)
+    pick = lambda names: next(n for n in ("low", "high", "max", "medium", "xhigh", "minimal") if n in names)   # the name to show
+    levels = [pick(n) for n in groups.values()] if len(groups) > 1 else []
+    default = next((pick(n) for p, n in groups.items() if p == plain), levels[len(levels) // 2]) if levels else None
+    return dict(effort=levels or None, effort_default=default, thinking_toggle=off is not None and off != on)
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def detect_levels(base, model, engine):
-    """Ask the server which Thinking levels change its prompt. → profile dict, or None if it can't tell us.
-    Each effort name is rendered; names that give the same prompt are one level (DeepSeek: minimal = low), names it
-    refuses are dropped. Off exists when turning thinking off changes the prompt."""
-    try:
-        render = lambda level: _render(base, model, engine, think_params(engine, level, True))
-        plain, on, off = render(None), render("on"), render("off")
-        if plain is None or on is None: return None
-        groups = {}                                            # prompt → effort names that give it, in EFFORTS order
-        for e in EFFORTS:
-            p = render(e)
-            if p is not None: groups.setdefault(p, []).append(e)
-        pick = lambda names: next(n for n in ("low", "high", "max", "medium", "xhigh", "minimal") if n in names)   # the name to show for a level
-        levels = [pick(n) for n in groups.values()] if len(groups) > 1 else []
-        default = next((pick(n) for p, n in groups.items() if p == plain), levels[len(levels) // 2] if levels else None)
-        return dict(effort=levels or None, effort_default=default, thinking_toggle=off is not None and off != on)
-    except Exception:
-        return None
+    try: return levels_from_renders(lambda level: render_prompt(base, model, engine, think_params(engine, level, True)))
+    except Exception: return None
 
 def thinking_profile(base, info, model, engine):
     """(name, profile): the levels this model takes. Splash lists them in /v1/models; vLLM, SGLang and llama-server
@@ -196,24 +209,47 @@ def thinking_profile(base, info, model, engine):
     if isinstance(r, dict):
         if r.get("thinks") is False: return "splash", PROFILES["generic"]
         if r.get("efforts"): return "splash", dict(effort=list(r["efforts"]), effort_default=r.get("default") or r["efforts"][0], thinking_toggle=True)
-    if engine in ("vllm", "sglang", "llama-server") and (p := detect_levels(base, model, engine)): return "detected", p
+    if engine in RENDERS and (p := detect_levels(base, model, engine)): return "detected", p
     m = (model or "").lower()
     name = next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
     return name, PROFILES[name]
 
+def cache_counters(base, engine):
+    """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
+    h = q = 0.0
+    if engine != "vllm": return h, q
+    try:
+        for ln in requests.get(f"{base}/metrics", timeout=5).text.splitlines():
+            if ln.startswith("vllm:prefix_cache_hits_total"): h += float(ln.rsplit(" ", 1)[1])
+            elif ln.startswith("vllm:prefix_cache_queries_total"): q += float(ln.rsplit(" ", 1)[1])
+    except Exception: pass
+    return h, q
+
+
+# ---- MCP client --------------------------------------------------------------------------------------------------------
 class MCP:
-    """Minimal MCP Streamable-HTTP client (JSON or SSE responses)."""
+    """Minimal MCP Streamable-HTTP client (JSON or SSE responses). Reconnects once if the server forgot the session."""
+    HELLO = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}
+    DOWNLOAD = re.compile(r"^download: comfy://result/(\S+)$", re.M)
+
     def __init__(self, url, token=None, timeout=300):
-        import itertools
-        self.url, self.n, self.sid, self.timeout = url, itertools.count(1), None, timeout
+        self.url, self.timeout, self.n = url, timeout, itertools.count(1)
         self.auth = {"Authorization": f"Bearer {token}"} if token else {}
         self.h = {**self.auth, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        self.info = (self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-chat", "version": "1"}}) or {}).get("serverInfo") or {}
+        self.connect()
+
+    def connect(self):
+        self.sid = None
+        self.info = (self._rpc("initialize", self.HELLO) or {}).get("serverInfo") or {}
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    def _post(self, payload):
+
+    def _post(self, payload, timeout=None, retry=True):
         h = dict(self.h)
         if self.sid: h["Mcp-Session-Id"] = self.sid
-        r = requests.post(self.url, headers=h, data=json.dumps(payload), timeout=(10, self.timeout)); r.raise_for_status()   # connect fast, then wait out the render
+        r = requests.post(self.url, headers=h, data=json.dumps(payload), timeout=(10, timeout or self.timeout))   # connect fast, then wait out the render
+        if r.status_code == 404 and self.sid and retry:          # the server restarted and forgot our session: start a new one
+            self.connect(); return self._post(payload, timeout, retry=False)
+        r.raise_for_status()
         self.sid = r.headers.get("Mcp-Session-Id", self.sid)
         ct = r.headers.get("content-type", "")
         if "charset=" not in ct.lower(): r.encoding = "utf-8"       # requests reads a charset-less text/* as latin-1; MCP is always UTF-8
@@ -221,23 +257,26 @@ class MCP:
             msgs = [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]
             return next((m for m in reversed(msgs) if "result" in m or "error" in m), None)
         return r.json() if r.text.strip() else None
-    def _rpc(self, method, params):
-        m = self._post({"jsonrpc": "2.0", "id": next(self.n), "method": method, "params": params})
+
+    def _rpc(self, method, params, timeout=None):
+        m = self._post({"jsonrpc": "2.0", "id": next(self.n), "method": method, "params": params}, timeout)
         if m and "error" in m: raise RuntimeError(m["error"].get("message", str(m["error"])))
         return m["result"] if m else None
+
     def tools(self): return self._rpc("tools/list", {})["tools"]
-    def call(self, name, args):
+
+    def call(self, name, args, timeout=None):
         """→ (text for the model, image data URLs for the page, files for download buttons).
         Image blocks are shown, not sent: the tool caller is rarely the vision model."""
         try:
-            res = self._rpc("tools/call", {"name": name, "arguments": args})
+            res = self._rpc("tools/call", {"name": name, "arguments": args}, timeout)
             content = res.get("content", [])
             text = "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
             imgs = [f"data:{c.get('mimeType', 'image/png')};base64,{c['data']}" for c in content if c.get("type") == "image" and c.get("data")]
             text, files = self.downloads(text)
             return (text or ("" if imgs else json.dumps(res)[:6000])), imgs, files
         except Exception as e: return f"tool error: {e}", [], []
-    DOWNLOAD = re.compile(r"^download: comfy://result/(\S+)$", re.M)
+
     def downloads(self, text):
         """comfy-mcp (save_policy = "never") hands out one-shot handles. Fetch each now, with the bearer token, so the
         bytes leave the MCP server within seconds; the model sees a note instead of the handle, so it cannot echo it."""
@@ -262,16 +301,11 @@ def mcp_connect(m):
     cli.switcher = {"server_status", "use_server"} <= {t["function"]["name"] for t in cli.listed}   # comfy-mcp: several back-end servers
     return cli
 
-def mcp_client(m):
-    """This browser session's client for one MCP server, made once and kept."""
-    if m["url"] not in ss.mcp_pool: ss.mcp_pool[m["url"]] = mcp_connect(m)
-    return ss.mcp_pool[m["url"]]
-
 def backend_refresh(cli):
-    """Re-read server_status. Touches no session state, so it can run in a thread."""
-    txt, _, _ = cli.call("server_status", {})
+    """Re-read server_status (empty if it fails, so a broken server is not asked again for 30 s). No session state: thread-safe."""
+    txt, _, _ = cli.call("server_status", {}, timeout=STATUS_TIMEOUT)
     try: cli.status = json.loads(txt)
-    except Exception: cli.status = None
+    except Exception: cli.status = {}
     cli.status_at, cli.refreshing = time.time(), False
 
 def backend_servers(cli, fresh=False):
@@ -281,6 +315,107 @@ def backend_servers(cli, fresh=False):
     elif getattr(cli, "status_at", None) and time.time() - cli.status_at > 30 and not getattr(cli, "refreshing", False):
         cli.refreshing = True; threading.Thread(target=backend_refresh, args=(cli,), daemon=True).start()
     return getattr(cli, "status", None)
+
+
+# ---- page --------------------------------------------------------------------------------------------------------------
+TITLE = machine_title()
+st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
+ss = st.session_state
+for k, v in dict(msgs=[], effort=None, temperature=1.0, top_p=0.95, max_tokens=4096, show_meta=True, thinking=True, system="",
+                 raw=False, mcp_on={}, mcp_pool={}, model=None, mode="dark" if st.query_params.get("dark") else "light").items():
+    ss.setdefault(k, v)            # effort: set per model below; model: chosen model id, when the box serves several
+SAVED_MCP = load_settings()
+
+LIGHT = dict(bg="#ffffff", side="#f7f7f8", text="#1f1f1f", muted="#8a8a8a", bubble="#f0f0f0", input="#ffffff", border="#e4e4e7",
+             accent="#3f3f46", accent_fg="#ffffff", card="#ffffff", ctl="#9a9a9a", shadow="0.06")
+DARK = dict(bg="#1c1c1e", side="#141416", text="#e6e6e6", muted="#8b8b8f", bubble="#2a2a2e", input="#242427", border="#2e2e32",
+            accent="#d4d4d8", accent_fg="#1c1c1e", card="#1f1f22", ctl="#6b6b70", shadow="0.35")
+P = DARK if ss.mode == "dark" else LIGHT
+SEG = '[data-testid="stButtonGroup"] button[data-variant="segmented_control"]'
+MD = '[data-testid="stMarkdownContainer"]'
+
+st.markdown(f"""<style>
+html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, textarea, {MD} p {{
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif !important;}}
+[data-testid="stHeader"] {{background: transparent;}}
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], [data-testid="stStatusWidget"],
+[data-testid="stDecoration"], #MainMenu, footer {{display: none;}}
+[data-testid="stExpandSidebarButton"] {{color: {P['muted']} !important; background: transparent !important;}}
+[data-testid="stExpandSidebarButton"] * {{color: inherit !important;}}
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {{background: {P['bg']}; color: {P['text']};}}
+.block-container {{max-width: 46rem; padding-top: 2.5rem; padding-bottom: 7rem;}}
+{MD}, {MD} p, {MD} li, {MD} h1, {MD} h2, {MD} h3, [data-testid="stWidgetLabel"] p, .stRadio label p,
+[data-testid="stExpander"] summary p {{color: {P['text']};}}
+{MD} p {{line-height: 1.65; font-size: 0.98rem;}}
+/* sidebar */
+[data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
+[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem 1.2rem; height: 100%; margin-top: -2.4rem;}}
+[data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column; min-height: calc(100vh - 6.2rem);}}
+.brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
+  gap: 0.55rem; margin-top: -0.2rem;}}
+.brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
+.dot.ok {{background: #34c759;}} .dot.warn {{background: #ff9f0a;}} .dot.bad {{background: #ff3b30;}}
+.model {{font-size: 0.72rem; color: {P['muted']}; margin: 0.25rem 0 1.6rem; word-break: break-all;}}
+.section {{font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: {P['muted']}; font-weight: 600; margin: 0.6rem 0 0.2rem;}}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{font-size: 0.82rem; font-weight: 500;}}
+[data-testid="stSidebar"] hr {{margin: 0.6rem 0; border-color: {P['border']};}}
+[data-testid="stSlider"], [data-testid="stToggle"], .stToggle {{opacity: 0.72;}}
+[data-testid="stSlider"] [role="slider"] {{background: {P['ctl']} !important; border-color: {P['ctl']} !important;}}
+.st-key-mode_ctl {{margin-top: auto !important;}}
+[data-testid="stButtonGroup"] [role="radiogroup"] {{gap: 0.35rem; flex-wrap: nowrap;}}
+{SEG} {{border-radius: 0.7rem !important; border: 1px solid {P['border']} !important; background: {P['card']} !important;
+  color: {P['text']} !important; font-size: 0.82rem !important; padding: 0.15rem 0.6rem !important; min-height: 0 !important;}}
+{SEG}[aria-checked="true"] {{background: {P['bubble']} !important; color: {P['accent']} !important; border-color: {P['accent']} !important;}}
+{SEG} * {{color: inherit !important; fill: currentColor !important; font-size: 0.74rem !important;}}
+[data-testid="stSliderThumbValue"] p, [data-testid="stSliderTickBar"] p {{font-size: 0.72rem !important;}}
+[data-testid="stSliderThumbValue"] {{color: {P['text']} !important;}}
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};}}
+/* chat */
+[data-testid="stChatMessage"] {{background: transparent; border: none; padding: 0.3rem 0;}}
+[data-testid="stChatMessageAvatarUser"], [data-testid="stChatMessageAvatarAssistant"] {{display: none;}}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {{justify-content: flex-end;}}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {{
+  background: {P['bubble']}; border-radius: 1.2rem; padding: 0.7rem 1.1rem; max-width: 78%; margin-left: auto; width: fit-content;}}
+[data-testid="stExpander"] {{border: none; box-shadow: none; font-size: 0.85rem;}}
+[data-testid="stExpander"] details {{border: none; background: transparent;}}
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary:hover, [data-testid="stExpander"] details[open] summary {{
+  padding: 0.1rem 0; color: {P['muted']}; background: transparent !important;}}
+[data-testid="stExpanderDetails"] {{color: {P['muted']}; border-left: 2px solid {P['border']}; padding-left: 0.8rem;}}
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{border: none !important; padding-left: 0; padding-right: 0;}}
+[data-testid="stTextArea"] textarea, [data-testid="stTextAreaRootElement"] {{background: {P['input']} !important; color: {P['text']} !important;
+  border-color: {P['border']} !important;}}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary, [data-testid="stSidebar"] [data-testid="stExpander"] details {{
+  border: none !important; box-shadow: none !important;}}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary p, [data-testid="stSidebar"] [data-testid="stExpander"] summary span {{
+  font-size: 0.82rem !important; font-weight: 500;}}
+.turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
+.hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
+/* composer */
+[data-testid="stChatInput"], [data-testid="stChatInput"] > div {{background: {P['input']} !important; border: 1px solid {P['border']} !important;
+  border-radius: 1.4rem !important; box-shadow: 0 4px 24px rgba(0,0,0,{P['shadow']});}}
+.stChatInput textarea {{background: transparent !important; color: {P['text']} !important;}}
+.stChatInput textarea::placeholder {{color: {P['muted']};}}
+[data-testid="stChatInputSubmitButton"] {{background: {P['accent']}; color: {P['accent_fg']}; border-radius: 50%;}}
+[data-testid="stChatInputSubmitButton"]:hover {{opacity: 0.85;}}
+code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}}
+[data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] span, [data-testid="stText"] {{color: {P['text']} !important; opacity: 1 !important;}}
+[data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
+</style>""", unsafe_allow_html=True)
+
+
+# ---- sidebar helpers (session state) -----------------------------------------------------------------------------------
+def mcp_client(m):
+    """This browser session's client for one MCP server, made once and kept."""
+    if m["url"] not in ss.mcp_pool: ss.mcp_pool[m["url"]] = mcp_connect(m)
+    return ss.mcp_pool[m["url"]]
+
+def add_mcp(url, token, name=""):
+    """Connect once to check the token and learn the server's name, then save it. → error text or None."""
+    try: cli = MCP(url, token, 30)
+    except Exception as e: return f"Could not connect: {e}"
+    entry = {"name": name.strip() or mcp_name(cli.info.get("name")), "url": url, "token": token}
+    save_settings([m for m in SAVED_MCP if m["url"] != url] + [entry]); ss.mcp_pool.pop(url, None)
+    scan.clear(); return None
 
 def draw_backends(m, cli, slot):
     """The back-end dropdown under one MCP toggle."""
@@ -293,7 +428,7 @@ def draw_backends(m, cli, slot):
         pick = st.selectbox(f"{m['name']} server", list(backs), key=key, label_visibility="collapsed",
                             format_func=lambda i: backs[i]["name"] + ("" if backs[i].get("reachable") else " (offline)"))
         if pick != cur:
-            cli.call("use_server", {"server": pick})
+            cli.call("use_server", {"server": pick}, timeout=STATUS_TIMEOUT)
             now = next((b for b in (backend_servers(cli, fresh=True) or {}).get("servers", []) if b.get("current")), {})
             if now.get("id") != pick:              # it didn't answer: nothing changed, put the dropdown back
                 ss.mcp_note = f"{backs[pick]['name']} isn't answering; still using {now.get('name', backs[cur]['name'])}."
@@ -301,100 +436,8 @@ def draw_backends(m, cli, slot):
             st.rerun()
         if ss.get("mcp_note"): st.caption(ss.pop("mcp_note"))
 
-def elide(body):
-    """Request JSON for the raw view: base64 images shortened."""
-    b = json.loads(json.dumps(body))
-    for m in b.get("messages", []):
-        if isinstance(m.get("content"), list):
-            for p in m["content"]:
-                if p.get("type") == "image_url": p["image_url"] = {"url": f"<image {len(p['image_url']['url']) * 3 // 4 // 1024} KB>"}
-    return b
-st.set_page_config(page_title=TITLE, page_icon="⚡", layout="centered", initial_sidebar_state="expanded")
 
-ss = st.session_state
-ss.setdefault("msgs", []); ss.setdefault("effort", None); ss.setdefault("temperature", 1.0); ss.setdefault("top_p", 0.95)   # effort: set per profile below
-ss.setdefault("max_tokens", 4096); ss.setdefault("show_meta", True); ss.setdefault("thinking", True); ss.setdefault("system", ""); ss.setdefault("raw", False); ss.setdefault("mcp_on", {}); ss.setdefault("mcp_pool", {})
-ss.setdefault("model", None)                                      # chosen model id, when the server serves several
-ss.setdefault("mode", "dark" if st.query_params.get("dark") else "light")
-
-LIGHT = dict(bg="#ffffff", side="#f7f7f8", text="#1f1f1f", muted="#8a8a8a", bubble="#f0f0f0", input="#ffffff", border="#e4e4e7", accent="#3f3f46", accent_fg="#ffffff", card="#ffffff", ctl="#9a9a9a")
-DARK  = dict(bg="#1c1c1e", side="#141416", text="#e6e6e6", muted="#8b8b8f", bubble="#2a2a2e", input="#242427", border="#2e2e32", accent="#d4d4d8", accent_fg="#1c1c1e", card="#1f1f22", ctl="#6b6b70")
-P = DARK if ss.mode == "dark" else LIGHT
-
-st.markdown(f"""<style>
-html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, textarea, [data-testid="stMarkdownContainer"] p {{font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif !important;}}
-[data-testid="stHeader"] {{background: transparent;}} [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], [data-testid="stStatusWidget"], [data-testid="stDecoration"], #MainMenu, footer {{display: none;}}
-[data-testid="stExpandSidebarButton"] {{color: {P['muted']} !important; background: transparent !important;}} [data-testid="stExpandSidebarButton"] * {{color: inherit !important;}}
-.stApp, [data-testid="stAppViewContainer"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {{background: {P['bg']}; color: {P['text']};}}
-.block-container {{max-width: 46rem; padding-top: 2.5rem; padding-bottom: 7rem;}}
-[data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li, [data-testid="stMarkdownContainer"] h1,
-[data-testid="stMarkdownContainer"] h2, [data-testid="stMarkdownContainer"] h3, [data-testid="stWidgetLabel"] p, .stRadio label p, [data-testid="stExpander"] summary p {{color: {P['text']};}}
-[data-testid="stMarkdownContainer"] p {{line-height: 1.65; font-size: 0.98rem;}}
-/* sidebar */
-[data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
-[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem 1.2rem; height: 100%; margin-top: -2.4rem;}}
-[data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column; min-height: calc(100vh - 6.2rem);}}
-.brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center; gap: 0.55rem; margin-top: -0.2rem;}}
-.brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
-.dot.ok {{background: #34c759;}} .dot.warn {{background: #ff9f0a;}} .dot.bad {{background: #ff3b30;}}
-.model {{font-size: 0.72rem; color: {P['muted']}; margin: 0.25rem 0 1.6rem; word-break: break-all;}}
-.section {{font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: {P['muted']}; font-weight: 600; margin: 0.6rem 0 0.2rem;}}
-[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{font-size: 0.82rem; font-weight: 500;}}
-[data-testid="stSidebar"] hr {{margin: 0.6rem 0; border-color: {P['border']};}}
-[data-testid="stSlider"], [data-testid="stToggle"], .stToggle {{opacity: 0.72;}}
-[data-testid="stSlider"] [role="slider"] {{background: {P['ctl']} !important; border-color: {P['ctl']} !important;}}
-.st-key-mode_ctl {{margin-top: auto !important;}}
-[data-testid="stButtonGroup"] [role="radiogroup"] {{gap: 0.35rem; flex-wrap: nowrap;}}
-[data-testid="stButtonGroup"] button[data-variant="segmented_control"] {{border-radius: 0.7rem !important; border: 1px solid {P['border']} !important; background: {P['card']} !important; color: {P['text']} !important; font-size: 0.82rem !important; padding: 0.2rem 0.75rem !important; min-height: 0 !important;}}
-[data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] {{background: {P['bubble']} !important; color: {P['accent']} !important; border-color: {P['accent']} !important;}}
-[data-testid="stButtonGroup"] button[data-variant="segmented_control"] * {{color: inherit !important; fill: currentColor !important; font-size: 0.74rem !important;}}
-[data-testid="stButtonGroup"] button[data-variant="segmented_control"] {{padding: 0.15rem 0.6rem !important;}}
-[data-testid="stSliderThumbValue"] p, [data-testid="stSliderTickBar"] p {{font-size: 0.72rem !important;}}
-[data-testid="stSliderThumbValue"] {{color: {P['text']} !important;}}
-[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};}}
-/* chat */
-[data-testid="stChatMessage"] {{background: transparent; border: none; padding: 0.3rem 0;}}
-[data-testid="stChatMessageAvatarUser"], [data-testid="stChatMessageAvatarAssistant"] {{display: none;}}
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {{justify-content: flex-end;}}
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {{
-  background: {P['bubble']}; border-radius: 1.2rem; padding: 0.7rem 1.1rem; max-width: 78%; margin-left: auto; width: fit-content;}}
-[data-testid="stExpander"] {{border: none; box-shadow: none; font-size: 0.85rem;}}
-[data-testid="stExpander"] details {{border: none; background: transparent;}} [data-testid="stExpander"] summary, [data-testid="stExpander"] summary:hover, [data-testid="stExpander"] details[open] summary {{padding: 0.1rem 0; color: {P['muted']}; background: transparent !important;}}
-[data-testid="stExpanderDetails"] {{color: {P['muted']}; border-left: 2px solid {P['border']}; padding-left: 0.8rem;}}
-[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{border: none !important; padding-left: 0; padding-right: 0;}}
-[data-testid="stTextArea"] textarea, [data-testid="stTextAreaRootElement"] {{background: {P['input']} !important; color: {P['text']} !important; border-color: {P['border']} !important;}}
-[data-testid="stSidebar"] [data-testid="stExpander"] summary, [data-testid="stSidebar"] [data-testid="stExpander"] details {{border: none !important; box-shadow: none !important;}}
-[data-testid="stSidebar"] [data-testid="stExpander"] summary p, [data-testid="stSidebar"] [data-testid="stExpander"] summary span {{font-size: 0.82rem !important; font-weight: 500;}}
-.turnmeta {{color: {P['muted']}; font-size: 0.72rem; margin-top: -0.3rem;}}
-.hello {{text-align: center; margin-top: 24vh; font-size: 1.85rem; font-weight: 600; letter-spacing: -0.02em; color: {P['text']};}}
-/* composer */
-[data-testid="stChatInput"], [data-testid="stChatInput"] > div {{background: {P['input']} !important; border: 1px solid {P['border']} !important; border-radius: 1.4rem !important; box-shadow: 0 4px 24px rgba(0,0,0,{'0.35' if ss.mode=='dark' else '0.06'});}}
-.stChatInput textarea {{background: transparent !important; color: {P['text']} !important;}} .stChatInput textarea::placeholder {{color: {P['muted']};}}
-[data-testid="stChatInputSubmitButton"] {{background: {P['accent']}; color: {P['accent_fg']}; border-radius: 50%;}} [data-testid="stChatInputSubmitButton"]:hover {{opacity: 0.85;}}
-code {{background: {P['bubble']}; color: {P['text']};}} pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}}
-[data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] span, [data-testid="stText"] {{color: {P['text']} !important; opacity: 1 !important;}}
-[data-testid="stExpanderDetails"] [data-testid="stText"] {{font-size: 0.8rem; white-space: pre-wrap;}}
-</style>""", unsafe_allow_html=True)
-
-def cache_counters(base, engine):
-    """vLLM's prefix-cache counters: the fallback when a reply's usage has no cached_tokens."""
-    h = q = 0.0
-    if engine != "vllm": return h, q
-    try:
-        for ln in requests.get(f"{base}/metrics", timeout=5).text.splitlines():
-            if ln.startswith("vllm:prefix_cache_hits_total"): h += float(ln.rsplit(" ", 1)[1])
-            elif ln.startswith("vllm:prefix_cache_queries_total"): q += float(ln.rsplit(" ", 1)[1])
-    except Exception: pass
-    return h, q
-
-def add_mcp(url, token, name=""):
-    """Connect once to check the token and learn the server's name, then save it. → error text or None."""
-    try: cli = MCP(url, token, 30)
-    except Exception as e: return f"Could not connect: {e}"
-    entry = {"name": name.strip() or mcp_name(cli.info.get("name")), "url": url, "token": token}
-    save_settings([m for m in SAVED_MCP if m["url"] != url] + [entry]); ss.mcp_pool.pop(url, None)
-    scan.clear(); return None
-
+# ---- sidebar -----------------------------------------------------------------------------------------------------------
 with st.sidebar:
     LLMS, FOUND_MCP = scan()
     if not LLMS: scan.clear()                         # nothing yet: look again on the next poll, not in 30 s
@@ -415,6 +458,7 @@ with st.sidebar:
     if not ok:                                    # keep polling so the page turns green by itself when a server comes up
         st.caption("checking again in 10 s")
         time.sleep(10); st.rerun()
+
     st.markdown('<div class="section">Settings</div>', unsafe_allow_html=True)
     with st.expander("System prompt" + (" ●" if ss.system.strip() else ""), expanded=False):
         ss.system = st.text_area("System prompt", ss.system, height=120, label_visibility="collapsed")
@@ -431,16 +475,19 @@ with st.sidebar:
     ss.top_p = st.slider("Top-p", 0.1, 1.0, ss.top_p, 0.01)
     ss.show_meta = st.toggle("Show timing details", ss.show_meta)
     ss.raw = st.toggle("Raw view", ss.raw)
+
     # MCP: one toggle per usable server, all on by default. Saved ones (settings.toml) plus any on this box that need no
     # token. A local one that needs a token waits under "MCP servers" until it is given one.
     found = {m["url"]: m for m in FOUND_MCP}
+    saved = {m["url"] for m in SAVED_MCP}
     is_local = lambda u: urllib.parse.urlsplit(u).hostname in ("127.0.0.1", "localhost", "::1")
-    MCP_LIST = [m for m in SAVED_MCP] + [{"name": f["name"], "url": u} for u, f in found.items() if not f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
-    locked = [u for u, f in found.items() if f["needs_token"] and u not in {m["url"] for m in SAVED_MCP}]
+    MCP_LIST = list(SAVED_MCP) + [{"name": f["name"], "url": u} for u, f in found.items() if not f["needs_token"] and u not in saved]
+    locked = [u for u, f in found.items() if f["needs_token"] and u not in saved]
+    no_tools = "Tools need a recognised engine (" + ", ".join(e["label"] for e in ENGINES.values() if e["passback"]) + ")"
     slots = {}
     for m in MCP_LIST:                            # every toggle first, so none waits on a connection
         why = ("Not running on this machine right now" if is_local(m["url"]) and m["url"] not in found else
-               None if ENGINES[ENGINE]["passback"] else "Tools need a recognised engine (vLLM, Splash, NInfer, llama-server)")
+               None if PASSBACK else no_tools)
         if why: ss.mcp_on[m["url"]] = False
         ss.mcp_on[m["url"]] = st.toggle(m["name"], ss.mcp_on.get(m["url"], True), disabled=bool(why), help=why, key=f"mcp_{m['url']}")
         slots[m["url"]] = st.empty()
@@ -456,44 +503,43 @@ with st.sidebar:
     for m in MCP_LIST:
         cli = ss.mcp_pool.get(m["url"]) if ss.mcp_on[m["url"]] else None
         if cli is None or not cli.switcher: continue
-        if backend_servers(cli) is None: BACKEND_LATER.append((m, cli)); continue
-        draw_backends(m, cli, slots[m["url"]])
+        if backend_servers(cli) is None: BACKEND_LATER.append((m, cli))
+        else: draw_backends(m, cli, slots[m["url"]])
     with st.expander("MCP servers" + (f" · {len(locked)} found" if locked else ""), expanded=bool(locked)):
         for u in locked:
-            port = urllib.parse.urlsplit(u).port
-            tok = st.text_input(f"Found on port {port}: its token", type="password", key=f"tok_{u}")
+            tok = st.text_input(f"Found on port {urllib.parse.urlsplit(u).port}: its token", type="password", key=f"tok_{u}")
             if st.button("Save", key=f"save_{u}", disabled=not tok):
-                err = add_mcp(u, tok)
-                if err: st.error(err)
+                if err := add_mcp(u, tok): st.error(err)
                 else: st.rerun()
         st.caption("Add an MCP server")
         n = st.text_input("Name", key="add_name", placeholder="Web-MCP")
         u = st.text_input("Address", key="add_url", placeholder="https://example.com/mcp")
         t = st.text_input("Token", type="password", key="add_token")
         if st.button("Add", key="add_btn", disabled=not (u and t)):
-            err = add_mcp(u.strip(), t, n)
-            if err: st.error(err)
+            if err := add_mcp(u.strip(), t, n): st.error(err)
             else:
                 for k in ("add_name", "add_url", "add_token"): ss.pop(k, None)
                 st.rerun()
         for m in SAVED_MCP:
             if st.button(f"Remove {m['name']}", key=f"rm_{m['url']}", icon=":material/delete:"):
-                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]]); ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
-    mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl",
-                                format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:", label_visibility="collapsed")
+                save_settings([x for x in SAVED_MCP if x["url"] != m["url"]])
+                ss.mcp_pool.pop(m["url"], None); ss.mcp_on.pop(m["url"], None); st.rerun()
+    mode = st.segmented_control("Appearance", ["light", "dark"], default=ss.mode, key="mode_ctl", label_visibility="collapsed",
+                                format_func=lambda m: ":material/light_mode:" if m == "light" else ":material/dark_mode:")
     if mode and mode != ss.mode: ss.mode = mode; st.rerun()
 
-hello = st.empty()
-if not ss.msgs: hello.markdown('<div class="hello">How can I help?</div>', unsafe_allow_html=True)
 
+# ---- conversation ------------------------------------------------------------------------------------------------------
 def tools_html(rounds):
-    import html
-    box = f'background:{P["bubble"]};color:{P["text"]};white-space:pre-wrap;word-break:break-word;font-size:0.78rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:0.5rem 0.7rem;border-radius:8px;margin:0.3rem 0 0.6rem;max-height:320px;overflow:auto'
+    box = (f'background:{P["bubble"]};color:{P["text"]};white-space:pre-wrap;word-break:break-word;font-size:0.78rem;'
+           'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:0.5rem 0.7rem;border-radius:8px;margin:0.3rem 0 0.6rem;'
+           'max-height:320px;overflow:auto')
     summ = f'cursor:pointer;color:{P["muted"]};font-size:0.85rem'
     esc = lambda t: html.escape(t).replace("\n", "<br>")
     out = []
     for r in rounds:
-        if r.get("reasoning"): out.append(f'<details style="margin:0.15rem 0"><summary style="{summ}">Thought</summary><div style="{box};font-family:inherit">{esc(r["reasoning"])}</div></details>')
+        if r.get("reasoning"):
+            out.append(f'<details style="margin:0.15rem 0"><summary style="{summ}">Thought</summary><div style="{box};font-family:inherit">{esc(r["reasoning"])}</div></details>')
         for c in r.get("calls", []):
             sig = f"{c['name']}({', '.join(f'{k}={json.dumps(v)[:40]}' for k, v in (c['args'] or {}).items())})"
             body = json.dumps(c["args"], indent=1)[:1500] + "\n\n" + (c.get("result") or "…")[:3000]
@@ -508,7 +554,20 @@ def render_tools(rounds, live=False):
         for c in r.get("calls", []):
             for src in c.get("images") or []: st.image(src, width=360)
             for i, f in enumerate(c.get("files") or []):          # buttons once the turn is done: the live slot redraws, a widget key can't repeat
-                if not live: st.download_button(f"Download {f['name']}", f["data"], f["name"], f["mime"], key=f"dl_{c['id']}_{i}", on_click="ignore", icon=":material/download:")
+                if not live: st.download_button(f"Download {f['name']}", f["data"], f["name"], f["mime"], key=f"dl_{c['id']}_{i}",
+                                                on_click="ignore", icon=":material/download:")
+
+def elide(body):
+    """Request JSON for the raw view: base64 images shortened."""
+    b = json.loads(json.dumps(body))
+    for m in b.get("messages", []):
+        if isinstance(m.get("content"), list):
+            for p in m["content"]:
+                if p.get("type") == "image_url": p["image_url"] = {"url": f"<image {len(p['image_url']['url']) * 3 // 4 // 1024} KB>"}
+    return b
+
+hello = st.empty()
+if not ss.msgs: hello.markdown('<div class="hello">How can I help?</div>', unsafe_allow_html=True)
 
 for m in ss.msgs:
     with st.chat_message(m["role"]):
@@ -524,24 +583,81 @@ for m in ss.msgs:
         if m.get("meta") and ss.show_meta: st.markdown(f'<div class="turnmeta">{m["meta"]}</div>', unsafe_allow_html=True)
         if m.get("raw") and ss.raw:
             with st.expander("Raw", expanded=False):
-                st.code(json.dumps(m["raw"]["request"], indent=1)[:12000], language="json"); st.code(json.dumps(m["raw"]["response"], indent=1)[:3000], language="json")
+                st.code(json.dumps(m["raw"]["request"], indent=1)[:12000], language="json")
+                st.code(json.dumps(m["raw"]["response"], indent=1)[:3000], language="json")
 
 sub = st.chat_input(f"Message {TITLE}…", accept_file="multiple", file_type=["png", "jpg", "jpeg", "webp"])
 for m, cli in BACKEND_LATER:                      # the page is up; now the slow first read of each back-end list
     backend_servers(cli, fresh=True); draw_backends(m, cli, slots[m["url"]])
-if sub:
-    hello.empty()
-    text, files = (sub.text, sub.files) if hasattr(sub, "text") else (sub, [])
-    if files:
-        parts = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(f.getvalue()).decode()}} for f in files]
-        parts.append({"type": "text", "text": text or "Describe this."}); ss.msgs.append({"role": "user", "content": parts})
-    else: ss.msgs.append({"role": "user", "content": text})
-    with st.chat_message("user"):
-        for f in files: st.image(f.getvalue(), width=260)
-        st.markdown(text)
-    level = ("off" if PROF["thinking_toggle"] and not ss.thinking else ss.effort if PROF["effort"] else "on" if PROF["thinking_toggle"] else None)
-    think = think_params(ENGINE, level, PROF["thinking_toggle"])
-    tools, dispatch = [], {}          # every enabled server's tools in one list; dispatch maps a tool name to its client and arg defaults
+
+
+# ---- one turn ----------------------------------------------------------------------------------------------------------
+def build_wire(pending):
+    """The conversation as the server wants it: earlier reasoning passed back, tool rounds as tool_calls + tool messages."""
+    w = [{"role": "system", "content": ss.system.strip()}] if ss.system.strip() else []
+    for m in ss.msgs:
+        if m["role"] != "assistant": w.append({"role": m["role"], "content": m["content"]}); continue
+        if m is pending and not m.get("rounds"): continue        # the turn being generated: only its finished tool rounds go on the wire
+        for r in m.get("rounds", []):
+            am = {"role": "assistant", "content": "", "tool_calls": [{"id": c["id"], "type": "function",
+                  "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in r["calls"]]}
+            if r.get("reasoning") and PASSBACK: am[PASSBACK] = r["reasoning"]
+            w.append(am); w += [{"role": "tool", "tool_call_id": c["id"], "content": c.get("result") or ""} for c in r["calls"]]
+        if m is not pending and (m.get("content") or not m.get("rounds")):
+            am = {"role": "assistant", "content": m.get("content") or ""}
+            if m.get("reasoning") and PASSBACK: am[PASSBACK] = m["reasoning"]
+            w.append(am)
+    return w
+
+def stream_once(body, pending, stats, rslot, cslot):
+    """One streamed completion. Returns (reasoning, content, tool_calls, finish, usage, t_first, t_first_content)."""
+    rtxt = ctxt = ""; calls = {}; finish = usage = timings = first = tfc = None
+    with requests.post(f"{BASE}/v1/chat/completions", json=body, stream=True, timeout=1800) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line or not line.startswith(b"data: ") or line.strip() == b"data: [DONE]": continue
+            d = json.loads(line[6:])
+            if d.get("usage"): usage = d["usage"]
+            if isinstance(d.get("timings"), dict): timings = d["timings"]   # NInfer, Splash, llama-server: llama.cpp-style
+            ch = (d.get("choices") or [{}])[0]; de = ch.get("delta", {}) or {}
+            if ch.get("finish_reason"): finish = ch["finish_reason"]
+            rz = de.get("reasoning") or de.get("reasoning_content")          # vLLM: reasoning · the others: reasoning_content
+            if rz: rtxt += rz; pending["reasoning"] = rtxt; rslot.markdown(rtxt)
+            if de.get("content"):
+                if tfc is None: tfc = time.time()
+                ctxt += de["content"]; pending["content"] = ctxt; cslot.markdown(ctxt)
+            for tc in de.get("tool_calls") or []:
+                c = calls.setdefault(tc.get("index", 0), {"id": tc.get("id") or f"call_{tc.get('index', 0)}", "name": "", "args": ""})
+                if tc.get("id"): c["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"): c["name"] += fn["name"]
+                if fn.get("arguments"): c["args"] += fn["arguments"]
+            if first is None and (rz or de.get("content") or de.get("tool_calls")): first = time.time()
+    if first: stats["gen_s"] = stats.get("gen_s", 0) + (time.time() - first); stats["ct"] = stats.get("ct", 0) + (usage or {}).get("completion_tokens", 0)
+    cached = ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens")   # prompt tokens served from the prefix cache
+    if cached is None and timings: cached = timings.get("cache_n")
+    if cached is not None and (usage or {}).get("prompt_tokens"):
+        stats["cached"] = stats.get("cached", 0) + cached; stats["prompt"] = stats.get("prompt", 0) + usage["prompt_tokens"]
+    return rtxt, ctxt, [calls[k] for k in sorted(calls)], finish, usage, first, tfc
+
+def show_stop_button():
+    """Swap the send arrow for a stop square while streaming. Pressing it reruns the page, which ends the stream."""
+    st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
+.st-key-stop {{position: fixed; z-index: 1001; width: auto; opacity: 0;}}
+.st-key-stop button, .st-key-stop button:hover, .st-key-stop button:focus, .st-key-stop button:active {{width: 34px; height: 34px;
+  min-height: 0; padding: 0; border-radius: 50%; border: none !important; background: {P['accent']} !important;
+  color: {P['accent_fg']} !important; font-size: 0.8rem; line-height: 1; box-shadow: none !important;}}
+.st-key-stop button * {{color: {P['accent_fg']} !important;}}
+</style>""", unsafe_allow_html=True)
+    st.button("■", key="stop", help="Stop generating")
+    st.html("""<script>(function(){function place(){const a=document.querySelector('[data-testid="stChatInputSubmitButton"]');
+const s=document.querySelector('.st-key-stop');if(!a||!s)return;const r=a.getBoundingClientRect();
+s.style.left=(r.left+r.width/2-17)+'px';s.style.top=(r.top+r.height/2-17)+'px';s.style.bottom='auto';s.style.right='auto';s.style.opacity='1';}
+place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);})();</script>""", unsafe_allow_javascript=True)
+
+def gather_tools():
+    """Every enabled MCP server's tools in one list, and a map from tool name to (client, argument defaults)."""
+    tools, dispatch = [], {}
     for m in MCP_LIST:
         if not ss.mcp_on.get(m["url"]): continue
         try:
@@ -553,84 +669,42 @@ if sub:
                 dispatch[name] = (cli, {**TOOL_ARG_DEFAULTS.get(name, {}), **(m.get("tool_defaults") or {}).get(name, {})})
                 tools.append(t)
         except Exception as e: ss.mcp_pool.pop(m["url"], None); st.warning(f"{m['name']} unavailable: {e}")
-    tools = tools or None
+    return tools or None, dispatch
+
+if sub:
+    hello.empty()
+    text, files = (sub.text, sub.files) if hasattr(sub, "text") else (sub, [])
+    if files:
+        parts = [{"type": "image_url", "image_url": {"url": f"data:{f.type or 'image/png'};base64," + base64.b64encode(f.getvalue()).decode()}} for f in files]
+        parts.append({"type": "text", "text": text or "Describe this."}); ss.msgs.append({"role": "user", "content": parts})
+    else: ss.msgs.append({"role": "user", "content": text})
+    with st.chat_message("user"):
+        for f in files: st.image(f.getvalue(), width=260)
+        st.markdown(text)
+    level = "off" if PROF["thinking_toggle"] and not ss.thinking else ss.effort if PROF["effort"] else "on" if PROF["thinking_toggle"] else None
+    think = think_params(ENGINE, level, PROF["thinking_toggle"])
+    tools, dispatch = gather_tools()
 
     h0, q0 = cache_counters(BASE, ENGINE)
     stop_slot = st.empty()
-    with stop_slot.container():   # swap the send arrow for a stop square while streaming
-        st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
-.st-key-stop {{position: fixed; z-index: 1001; width: auto; opacity: 0;}}
-.st-key-stop button, .st-key-stop button:hover, .st-key-stop button:focus, .st-key-stop button:active {{width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; border: none !important; background: {P['accent']} !important; color: {P['accent_fg']} !important; font-size: 0.8rem; line-height: 1; box-shadow: none !important;}}
-.st-key-stop button * {{color: {P['accent_fg']} !important;}}
-</style>""", unsafe_allow_html=True)
-        st.button("■", key="stop", help="Stop generating")
-        components.html("""<script>
-(function(){const d=window.parent.document;function place(){const a=d.querySelector('[data-testid="stChatInputSubmitButton"]');const s=d.querySelector('.st-key-stop');if(!a||!s)return;const r=a.getBoundingClientRect();
-s.style.left=(r.left+r.width/2-17)+'px';s.style.top=(r.top+r.height/2-17)+'px';s.style.bottom='auto';s.style.right='auto';s.style.opacity='1';}
-place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);})();</script>""", height=0)
-    pending = {"role": "assistant", "content": "", "reasoning": "", "thought_label": "Thought", "meta": "", "rounds": [], "raw": None}; ss.msgs.append(pending); stats = {}
-
-    def build_wire():
-        w = [{"role": "system", "content": ss.system.strip()}] if ss.system.strip() else []
-        for m in ss.msgs:
-            if m["role"] == "assistant":
-                if m is pending and not m.get("rounds"): continue        # the turn being generated: only its finished tool rounds go on the wire
-                for r in m.get("rounds", []):
-                    am = {"role": "assistant", "content": "", "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in r["calls"]]}
-                    if r.get("reasoning") and PASSBACK: am[PASSBACK] = r["reasoning"]
-                    w.append(am); w += [{"role": "tool", "tool_call_id": c["id"], "content": c.get("result") or ""} for c in r["calls"]]
-                if m is not pending and (m.get("content") or not m.get("rounds")):
-                    am = {"role": "assistant", "content": m.get("content") or ""}
-                    if m.get("reasoning") and PASSBACK: am[PASSBACK] = m["reasoning"]
-                    w.append(am)
-            else: w.append({"role": m["role"], "content": m["content"]})
-        return w
-    def stream_once(body, rslot, cslot):
-        """One streamed completion. Returns (reasoning, content, tool_calls, finish, usage, t_first, t_first_content)."""
-        rtxt = ctxt = ""; calls = {}; finish = None; usage = None; timings = None; first = None; tfc = None; stats["rounds"] = stats.get("rounds", 0) + 1
-        with requests.post(f"{BASE}/v1/chat/completions", json=body, stream=True, timeout=1800) as r:
-            r.raise_for_status()
-            for line in r.iter_lines():
-                if not line or not line.startswith(b"data: ") or line.strip() == b"data: [DONE]": continue
-                d = json.loads(line[6:])
-                if d.get("usage"): usage = d["usage"]
-                if isinstance(d.get("timings"), dict): timings = d["timings"]   # NInfer, Splash, llama-server: llama.cpp-style
-                ch = (d.get("choices") or [{}])[0]; de = ch.get("delta", {}) or {}
-                if ch.get("finish_reason"): finish = ch["finish_reason"]
-                rz = de.get("reasoning") or de.get("reasoning_content")          # vLLM: reasoning · llama-server: reasoning_content
-                if rz: rtxt += rz; pending["reasoning"] = rtxt; rslot.markdown(rtxt)
-                if de.get("content"):
-                    if tfc is None: tfc = time.time()
-                    ctxt += de["content"]; pending["content"] = ctxt; cslot.markdown(ctxt)
-                for tc in de.get("tool_calls") or []:
-                    c = calls.setdefault(tc.get("index", 0), {"id": tc.get("id") or f"call_{tc.get('index', 0)}", "name": "", "args": ""})
-                    if tc.get("id"): c["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"): c["name"] += fn["name"]
-                    if fn.get("arguments"): c["args"] += fn["arguments"]
-                if first is None and (rz or de.get("content") or de.get("tool_calls")): first = time.time()
-        if first: stats["gen_s"] = stats.get("gen_s", 0) + (time.time() - first); stats["ct"] = stats.get("ct", 0) + (usage or {}).get("completion_tokens", 0)
-        cached = ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens")   # prompt tokens served from the prefix cache
-        if cached is None and timings: cached = timings.get("cache_n")
-        if cached is not None and (usage or {}).get("prompt_tokens"):
-            stats["cached"] = stats.get("cached", 0) + cached; stats["prompt"] = stats.get("prompt", 0) + usage["prompt_tokens"]
-        return rtxt, ctxt, [calls[k] for k in sorted(calls)], finish, usage, first, tfc
+    with stop_slot.container(): show_stop_button()
+    pending = {"role": "assistant", "content": "", "reasoning": "", "thought_label": "Thought", "meta": "", "rounds": [], "raw": None}
+    ss.msgs.append(pending); stats = {}
 
     with st.chat_message("assistant"):
-        t0 = time.time(); first_any = None; tfirst_content = None; usage = None; body = None; finish = None; ctxt = rtxt = ""; last_calls = []
+        t0 = time.time(); first_any = tfirst_content = usage = body = finish = None; ctxt = rtxt = ""
         tools_slot = st.empty(); think_slot = st.empty(); cslot = st.empty()
         try:
             for rnd in range(MAX_TOOL_ROUNDS + 1):
-                body = {"model": MODEL, "messages": build_wire(), "temperature": ss.temperature, "top_p": ss.top_p, "max_tokens": ss.max_tokens,
-                        "stream": True, "stream_options": {"include_usage": True}, **think,
+                body = {"model": MODEL, "messages": build_wire(pending), "temperature": ss.temperature, "top_p": ss.top_p,
+                        "max_tokens": ss.max_tokens, "stream": True, "stream_options": {"include_usage": True}, **think,
                         **({"tools": tools, "tool_choice": "auto"} if tools and rnd < MAX_TOOL_ROUNDS else {})}
-                with think_slot.container(): rbox = st.expander("Thinking…", expanded=False); rslot = rbox.empty()
-                rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, rslot, cslot)
+                with think_slot.container(): rslot = st.expander("Thinking…", expanded=False).empty()
+                rtxt, ctxt, calls, finish, usage, first, tfc = stream_once(body, pending, stats, rslot, cslot)
                 first_any = first_any or first; tfirst_content = tfirst_content or tfc
                 pending["reasoning"] = rtxt; pending["content"] = ctxt
                 if not calls: break
-                # execute the tool calls, record the round, loop
-                round_rec = {"reasoning": rtxt, "thought_label": "Thought", "calls": []}
+                round_rec = {"reasoning": rtxt, "thought_label": "Thought", "calls": []}   # run the tool calls, record the round, loop
                 for c in calls:
                     try: args = json.loads(c["args"] or "{}")
                     except Exception: args = {"_raw": c["args"]}
@@ -638,14 +712,16 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
                     for k, v in argdef.items(): args.setdefault(k, v)
                     round_rec["calls"].append({"id": c["id"], "name": c["name"], "args": args, "result": None})
                     with tools_slot.container(): render_tools(pending["rounds"] + [round_rec], live=True)      # show the call while it runs
-                    res, imgs, files = cli.call(c["name"], args) if cli else (f"tool error: no MCP server offers {c['name']}", [], [])
-                    if res and len(res) > TOOL_RESULT_MAX_CHARS: res = res[:TOOL_RESULT_MAX_CHARS] + f"\n\n[truncated: {len(res)} chars, showing the first {TOOL_RESULT_MAX_CHARS}]"
-                    round_rec["calls"][-1].update(result=res, images=imgs, files=files)
+                    res, imgs, outs = cli.call(c["name"], args) if cli else (f"tool error: no MCP server offers {c['name']}", [], [])
+                    if res and len(res) > TOOL_RESULT_MAX_CHARS:
+                        res = res[:TOOL_RESULT_MAX_CHARS] + f"\n\n[truncated: {len(res)} chars, showing the first {TOOL_RESULT_MAX_CHARS}]"
+                    round_rec["calls"][-1].update(result=res, images=imgs, files=outs)
                 think_slot.empty(); cslot.empty()
-                last_calls = calls; pending["rounds"].append(round_rec); pending["reasoning"] = ""; pending["content"] = ""
+                pending["rounds"].append(round_rec); pending["reasoning"] = ""; pending["content"] = ""
                 with tools_slot.container(): render_tools(pending["rounds"], live=True)
         except Exception as e:
-            st.error(f"Something went wrong: {e}"); st.stop()
+            if not (pending["content"] or pending["rounds"]): ss.msgs.remove(pending)   # nothing came back: don't leave an empty reply
+            stop_slot.empty(); st.error(f"Something went wrong: {e}"); st.stop()
         end = time.time(); ct = stats.get("ct", 0)
         thought_s = ((tfirst_content or end) - (first_any or t0)) if rtxt else 0
         label = f"Thought for {thought_s:.0f}s" if rtxt else "Thought"
@@ -653,9 +729,11 @@ place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);
         if stats.get("prompt"): cache_pct = f" · {100 * stats['cached'] / stats['prompt']:.0f}% cached"       # from the replies' own usage
         elif dq: cache_pct = f" · {100 * (h1 - h0) / dq:.0f}% cached"                                     # vLLM without prompt token details
         else: cache_pct = ""
-        meta = f"{(first_any or end) - t0:.1f}s to first token · {ct / max(stats.get("gen_s", 0), 1e-6):.0f} tok/s{cache_pct}" + (f" · {sum(len(r['calls']) for r in pending['rounds'])} tool calls" if pending["rounds"] else "")
-        meta_slot = st.empty()
-        if ss.show_meta: meta_slot.markdown(f'<div class="turnmeta">{meta}</div>', unsafe_allow_html=True)
+        n_calls = sum(len(r["calls"]) for r in pending["rounds"])
+        meta = (f"{(first_any or end) - t0:.1f}s to first token · {ct / max(stats.get('gen_s', 0), 1e-6):.0f} tok/s{cache_pct}"
+                + (f" · {n_calls} tool calls" if n_calls else ""))
+        if ss.show_meta: st.markdown(f'<div class="turnmeta">{meta}</div>', unsafe_allow_html=True)
     pending.update({"content": ctxt, "reasoning": rtxt, "thought_label": label, "meta": meta,
-                    "raw": {"request": elide(body), "response": {"finish_reason": finish, "usage": usage, "completion_tokens_all_rounds": ct, "rounds": len(pending["rounds"]) + 1}}})
+                    "raw": {"request": elide(body), "response": {"finish_reason": finish, "usage": usage,
+                            "completion_tokens_all_rounds": ct, "rounds": len(pending["rounds"]) + 1}}})
     stop_slot.empty(); st.rerun()
