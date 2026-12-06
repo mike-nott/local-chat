@@ -36,8 +36,8 @@ EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]          # the Op
 EFFORT_LABEL = {"xhigh": "XHigh"}             # display names where capitalize() is wrong
 TOOL_ROUNDS = list(range(1, 31))              # Tools → Tool rounds: rounds of tool calls one reply may take (a video render polls
 TOOL_ROUNDS_DEFAULT = 20                      # wait_for_job across several); the round after the last answers without tools
-TOOL_CHARS = [4000, 8000, 12000, 24000, 48000, 96000]                  # Tools → Tool result size: what of one result goes back to the
-TOOL_CHARS_DEFAULT = 24000                    # model. Prompt processing is the slow part on small boxes, so bigger costs time
+TOOL_CHARS = [4000, 8000, 16000, 24000, 32000, 48000, 64000, 96000, 128000]   # Tools → Tool result size: what of one result goes back to the
+TOOL_CHARS_DEFAULT = 64000                    # model. Prompt processing is the slow part on small boxes, so bigger costs time
 LIMIT_NOTE = "Tool limit reached: answer now from what you have, without calling any more tools."
 STATUS_TIMEOUT = 15                           # seconds for an MCP server's server_status (comfy-mcp checks every ComfyUI server)
 

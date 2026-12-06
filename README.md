@@ -159,12 +159,12 @@ Two settings at the top of **Tools** set the limits:
   over several. After the last, the model gets one more turn with the tools still listed but `tool_choice: none` and a note
   to answer from what it has, so it ends with an answer rather than a half-made call. If a model writes a tool call as
   plain text anyway, it is removed from the answer and a note says the limit was reached.
-- **Tool result size** (4K–96K characters, default 24K): how much of each tool result the model sees, as prompt
+- **Tool result size** (4K–128K characters, default 64K): how much of each tool result the model sees, as prompt
   processing is the slow part on small boxes. A tool that takes `max_chars` (web-mcp's `fetch_page`) is asked for no
   more than this, so it trims cleanly; anything longer is cut with a note that asking again returns the same.
 
 When either limit is hit, a short note under the answer says so ("Tool limit reached (20 rounds…) · 2 results cut
-to 24K"), and each cut call is marked "cut" in the Tools row.
+to 64K"), and each cut call is marked "cut" in the Tools row.
 
 Tool results that carry images — a [comfy-mcp](https://github.com/mike-nott/comfy-mcp) render, say — show up as
 previews under that row. They are displayed, not sent back to the model: the model gets the text part, which for
