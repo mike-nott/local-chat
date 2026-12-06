@@ -87,7 +87,8 @@ and `netstat`) and asks each one, in parallel:
 - `GET /mcp`: a `401` asking for a bearer token makes it an MCP server that needs a token. One that wants a POST and
   answers an MCP `initialize` without a token is an open MCP server, and its toggle appears straight away.
 
-Ports that take a connection but never answer are skipped for 10 minutes. Nothing leaves the box, and nothing is
+The empty chat request is made once per server and model list, not on every scan, since servers log the refusal; Local
+Chat's own port is skipped. Ports that take a connection but never answer are skipped for 10 minutes. Nothing leaves the box, and nothing is
 changed: the empty chat request is always refused.
 
 The engine is read from `owned_by` in `/v1/models` and decides how the thinking settings are sent and which field

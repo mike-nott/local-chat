@@ -126,6 +126,9 @@ def listening_ports():
 @st.cache_resource(show_spinner=False)
 def silent_ports(): return {}                  # (host, port) → time until which it is skipped: it took a connection, never answered
 
+@st.cache_resource(show_spinner=False)
+def chat_checked(): return {}                  # (host, port, model ids) → takes chat? Asked once per server and model set, not every scan
+
 def look_at(hp):
     """One port: ('llm', base, [models]) for an OpenAI-style server that takes chat, ('mcp', url, (needs_token, name))
     for an MCP endpoint, else None. Changes nothing: GETs, an empty chat request that is always refused, and an MCP
@@ -135,8 +138,11 @@ def look_at(hp):
     try:
         r = requests.get(f"{base}/v1/models", timeout=(0.3, 1.5))
         if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]:
-            c = requests.post(f"{base}/v1/chat/completions", json={}, timeout=(0.3, 3))   # an empty request: a chat server
-            return ("llm", base, d["data"]) if c.status_code not in (404, 405) else None  # refuses it as incomplete (400/422),
+            seen = (*hp, tuple(m.get("id") for m in d["data"]))
+            if seen not in chat_checked():          # an empty request: a chat server refuses it as incomplete (400/422),
+                c = requests.post(f"{base}/v1/chat/completions", json={}, timeout=(0.3, 3))   # one without chat (Clef) as unknown;
+                chat_checked()[seen] = c.status_code not in (404, 405)                       # servers log the refusal, so ask once
+            return ("llm", base, d["data"]) if chat_checked()[seen] else None
     except requests.exceptions.ReadTimeout:                                              # one without chat (Clef) as unknown
         silent_ports()[hp] = time.time() + 600; return None
     except Exception: pass
@@ -154,7 +160,8 @@ def look_at(hp):
 @st.cache_data(ttl=30, show_spinner=False)
 def scan():
     """Every 30 s: the inference servers and MCP servers on this box."""
-    with ThreadPoolExecutor(16) as ex: hits = [h for h in ex.map(look_at, listening_ports()) if h]
+    own = st.get_option("server.port")             # Local Chat itself: nothing to find there, and each probe would land in its log
+    with ThreadPoolExecutor(16) as ex: hits = [h for h in ex.map(look_at, [hp for hp in listening_ports() if hp[1] != own]) if h]
     llms = [{"base": b, "models": ms} for kind, b, ms in hits if kind == "llm"]
     mcps = [{"url": u, "needs_token": t[0], "name": t[1]} for kind, u, t in hits if kind == "mcp"]
     return llms, mcps

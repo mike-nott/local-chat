@@ -89,8 +89,9 @@ class Base(BaseHTTPRequestHandler):
     def body(self): return json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
 
 class Chat(Base):          # an inference server: lists models, refuses an empty chat as incomplete
+    posts = 0
     def do_GET(self): self.reply(200, {"data": [{"id": "m", "owned_by": "vllm"}]}) if self.path == "/v1/models" else self.reply(404, {})
-    def do_POST(self): self.body(); self.reply(400 if self.path == "/v1/chat/completions" else 404, {"error": "bad"})
+    def do_POST(self): self.body(); Chat.posts += 1; self.reply(400 if self.path == "/v1/chat/completions" else 404, {"error": "bad"})
 
 class Clef(Chat):          # lists a model but has no chat endpoint
     def do_POST(self): self.body(); self.reply(404, {"detail": "Not Found"})
@@ -117,6 +118,7 @@ def test_look_at():
     s1, chat = serve(Chat); s2, clef = serve(Clef); s3, locked = serve(Locked); s4, open_ = serve(OpenMCP)
     try:
         hit = look(chat); assert hit and hit[0] == "llm" and hit[2][0]["id"] == "m", hit
+        assert look(chat) == hit and Chat.posts == 1, Chat.posts      # the chat check is asked once, not on every scan
         assert look(clef) is None
         assert look(locked) == ("mcp", f"http://{locked[0]}:{locked[1]}/mcp", (True, None))
         assert look(open_) == ("mcp", f"http://{open_[0]}:{open_[1]}/mcp", (False, "Fleet-MCP"))
