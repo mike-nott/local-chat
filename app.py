@@ -16,6 +16,7 @@ PROFILES = {                                  # what the model family understand
     "glm":     dict(effort=["low", "high", "max"],     effort_default="low",    thinking_toggle=False),
     "qwen":    dict(effort=["low", "medium", "xhigh"], effort_default="medium", thinking_toggle=True),   # Qwen3.8: anything else is a 400
     "qwen4":   dict(effort=["low", "high", "xhigh"],   effort_default="high",   thinking_toggle=True),   # Qwen4 template: off/low/high/xhigh
+    "deepseek": dict(effort=["low", "high", "max"],    effort_default="high",   thinking_toggle=True),   # DeepSeek V4.1: budget 50/75/100; other names are aliases
     "generic": dict(effort=None,                       effort_default=None,     thinking_toggle=False),
 }
 # How each engine takes the thinking settings and which field prior reasoning goes back in.
@@ -192,7 +193,7 @@ def thinking_profile(srv, info, model, engine):
     """(name, profile). A Splash model lists its own effort levels in /v1/models; otherwise the profile set in
     servers.toml, else one guessed from the model id."""
     m = (model or "").lower()
-    name = srv.get("profile") or ("glm" if "glm" in m else "qwen4" if "qwen4" in m else "qwen" if "qwen" in m else "generic")
+    name = srv.get("profile") or next((k for k in ("glm", "qwen4", "qwen", "deepseek") if k in m), "generic")
     prof = dict(PROFILES.get(name, PROFILES["generic"]))
     r = info.get("reasoning") if engine == "splash" and not srv.get("profile") else None
     if isinstance(r, dict):

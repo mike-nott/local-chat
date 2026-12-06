@@ -12,6 +12,7 @@
 #   glm     → Low / High / Max
 #   qwen    → Off / Low / Medium / XHigh   (Qwen3.8)
 #   qwen4   → Off / Low / High / XHigh
+#   deepseek → Off / Low / High / Max   (DeepSeek V4.1)
 #   generic → no Thinking control
 # reasoning_key (optional): the field prior reasoning is passed back in, overriding the engine's.
 title = "Local Chat"

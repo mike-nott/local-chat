@@ -16,8 +16,8 @@ reasoning passback, cache-hit %, tools) light up when it recognises the engine.
 - Image attachments (＋ in the composer) for vision models
 - Engine detection from the server's `/v1/models`: vLLM, Splash, NInfer, llama-server. Each gets its thinking
   settings and reasoning passback in the shape it expects. A box that swaps engines is picked up within 30 seconds
-- A Thinking level control per model family: GLM Low/High/Max, Qwen Off/Low/Medium/XHigh, Qwen4 Off/Low/High/XHigh.
-  Splash models report their own levels, which are used as-is. Guessed from the model id, or set per server
+- A Thinking level control per model family: GLM Low/High/Max, Qwen Off/Low/Medium/XHigh, Qwen4 Off/Low/High/XHigh,
+  DeepSeek Off/Low/High/Max. Splash models report their own levels, which are used as-is. Guessed from the model id, or set per server
 - Max tokens, temperature, top-p, optional system prompt
 - Timing line per reply: time to first token, tok/s, prefix-cache hit % (from the reply's `cached_tokens`, or vLLM's
   `/metrics` when the reply doesn't carry them)
@@ -57,7 +57,7 @@ base_url = "http://192.168.1.10:8080"
 name = "NInfer box"
 base_url = "http://192.168.1.11:8080"
 engine = "ninfer"        # vllm | splash | ninfer | llama-server | openai — optional, detected if omitted
-profile = "qwen4"        # glm | qwen | qwen4 | generic — optional, guessed from the model id if omitted
+profile = "qwen4"        # glm | qwen | qwen4 | deepseek | generic — optional, guessed from the model id if omitted
 
 [[servers]]
 name = "GLM box"
@@ -82,6 +82,7 @@ The profile decides which Thinking levels the sidebar offers:
 | `glm` | Low / High / Max |
 | `qwen` | Off / Low / Medium / XHigh (Qwen3.8) |
 | `qwen4` | Off / Low / High / XHigh |
+| `deepseek` | Off / Low / High / Max (DeepSeek V4.1) |
 | `generic` | none |
 
 On Splash, the levels the model lists in `/v1/models` replace the profile's, unless `profile` is set explicitly.
