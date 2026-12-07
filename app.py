@@ -411,9 +411,9 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 {MD} p {{line-height: 1.65; font-size: 0.98rem;}}
 /* sidebar */
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
-[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem 1.2rem; height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
+[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem max(0.75rem, env(safe-area-inset-bottom)); height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
 [data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column;   /* the light/dark switch sits at the bottom */
-  min-height: calc(100dvh - 6.2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));}}  /* dvh: the height iOS shows, toolbars and all */
+  min-height: calc(100dvh - 3.2rem - env(safe-area-inset-top) - max(0.75rem, env(safe-area-inset-bottom)));}}  /* dvh: the height iOS shows, toolbars and all */
 .brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
   gap: 0.55rem; margin-top: -0.2rem;}}
 .brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
@@ -491,7 +491,10 @@ pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}} pre code, 
 [data-testid="InputInstructions"] {{display: none !important;}}   /* "Press Enter to apply" under text boxes */
 /* phones: room for the notch and home bar when opened from the home screen, 16px text boxes so iOS doesn't zoom,
    and touch targets of about 40px */
-[data-testid="stBottom"] > div {{padding-bottom: env(safe-area-inset-bottom);}}
+/* the message box sits low: one small gap, or the home bar's height where there is one (Streamlit leaves 56px) */
+[data-testid="stBottomBlockContainer"] {{padding: 1rem 1rem max(0.75rem, env(safe-area-inset-bottom)) !important; position: relative;}}
+/* the page itself never scrolls (the conversation scrolls inside it): nothing for iOS to slide up and leave there */
+html, body {{height: 100%; overflow: hidden; overscroll-behavior: none;}}
 @media (max-width: 640px) {{
   .block-container {{padding: calc(1.5rem + env(safe-area-inset-top)) 1rem 7rem;}}
   [data-testid="stSidebarUserContent"] {{padding-top: calc(0.4rem + env(safe-area-inset-top));}}
@@ -524,7 +527,10 @@ set('meta','name','apple-mobile-web-app-status-bar-style',{content:'black-transl
 set('link','rel','manifest',{href:'data:application/manifest+json,'+encodeURIComponent(JSON.stringify({name:m.title,short_name:m.title,
  display:'standalone',start_url:root,background_color:m.color,theme_color:m.color,
  icons:[{src:root+'app/static/icon-512.png',sizes:'512x512',type:'image/png'},{src:root+'app/static/icon-180.png',sizes:'180x180',type:'image/png'}]}))});
-const v=h.querySelector('meta[name="viewport"]');if(v&&!/viewport-fit/.test(v.content))v.content+=', viewport-fit=cover';})();</script>""",
+const v=h.querySelector('meta[name="viewport"]');if(v&&!/viewport-fit/.test(v.content))v.content+=', viewport-fit=cover';
+if(!window.__lcKeyboard){window.__lcKeyboard=1;const back=()=>{if(window.scrollY||window.scrollX)window.scrollTo(0,0);};
+document.addEventListener('focusout',e=>{if(e.target.matches('textarea,input'))setTimeout(back,60);},true);
+if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(visualViewport.height>=window.innerHeight-1)back();});}})();</script>""",
             unsafe_allow_javascript=True)
 
 
@@ -798,19 +804,19 @@ def stream_once(body, pending, stats, rslot, cslot):
     return rtxt, ctxt, [calls[k] for k in sorted(calls)], finish, usage, first, tfc
 
 def show_stop_button():
-    """Swap the send arrow for a stop square while streaming. Pressing it reruns the page, which ends the stream."""
+    """Swap the send arrow for a stop square while streaming. Pressing it reruns the page, which ends the stream. It sits in
+    the message box's own container (st._bottom), pinned over the arrow: 34px in from the box's right, 30px up from its
+    bottom, centre to centre, so it follows the box when a phone keyboard moves it."""
     st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
-.st-key-stop {{position: fixed; z-index: 1001; width: auto; opacity: 0;}}
+[data-testid="stLayoutWrapper"]:has(> .st-key-stopbox) {{position: absolute; left: 0; right: 0; bottom: 0; height: 0;}}  /* out of the flow: no gap */
+.st-key-stopbox {{position: absolute; right: calc(1rem + 17px); bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 13px);
+  width: auto !important; z-index: 1001;}}
 .st-key-stop button, .st-key-stop button:hover, .st-key-stop button:focus, .st-key-stop button:active {{width: 34px; height: 34px;
   min-height: 0; padding: 0; border-radius: 50%; border: none !important; background: {P['accent']} !important;
   color: {P['accent_fg']} !important; font-size: 0.8rem; line-height: 1; box-shadow: none !important;}}
 .st-key-stop button * {{color: {P['accent_fg']} !important;}}
 </style>""", unsafe_allow_html=True)
     st.button("■", key="stop", help="Stop generating")
-    st.html("""<script>(function(){function place(){const a=document.querySelector('[data-testid="stChatInputSubmitButton"]');
-const s=document.querySelector('.st-key-stop');if(!a||!s)return;const r=a.getBoundingClientRect();
-s.style.left=(r.left+r.width/2-17)+'px';s.style.top=(r.top+r.height/2-17)+'px';s.style.bottom='auto';s.style.right='auto';s.style.opacity='1';}
-place();const t=setInterval(place,250);setTimeout(()=>clearInterval(t),1800000);})();</script>""", unsafe_allow_javascript=True)
 
 def gather_tools():
     """Every enabled MCP server's tools in one list, and a map from tool name to (client, argument defaults, schema)."""
@@ -844,8 +850,8 @@ if sub:
     tools, dispatch = gather_tools()
 
     h0, q0 = cache_counters(BASE, ENGINE)
-    stop_slot = st.empty()
-    with stop_slot.container(): show_stop_button()
+    stop_slot = st._bottom.empty()                    # beside the message box, not in the conversation
+    with stop_slot.container(key="stopbox"): show_stop_button()
     pending = {"role": "assistant", "content": "", "reasoning": "", "thought_label": "Thought", "meta": "", "rounds": [], "raw": None}
     ss.msgs.append(pending); stats = {}
 
