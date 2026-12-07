@@ -520,6 +520,8 @@ html, body {{height: 100%; overflow: hidden; overscroll-behavior: none;}}
 # box's name, and the page colour. No viewport-fit=cover: added by a script it comes too late, and iOS
 # then counts the notch twice.
 APP_META = json.dumps({"title": TITLE, "color": P["bg"]})
+# Never write '<' followed by a letter or digit in this script (write 20>n, not n<20): st.html cleans it with
+# DOMPurify, which then drops the whole script, with no error.
 with st.container(key="headtags"):
     st.html("""<script>(function(){const m=""" + APP_META + """,h=document.head;
 function set(tag,key,val,attrs){let e=h.querySelector(tag+'['+key+'="'+val+'"]');if(!e){e=document.createElement(tag);e.setAttribute(key,val);h.appendChild(e);}
