@@ -533,6 +533,14 @@ set('link','rel','manifest',{href:'data:application/manifest+json,'+encodeURICom
  display:'standalone',start_url:root,background_color:m.color,theme_color:m.color,
  icons:[{src:root+'app/static/icon-512.png',sizes:'512x512',type:'image/png'},{src:root+'app/static/icon-180.png',sizes:'180x180',type:'image/png'}]}))});
 
+if(!window.__lcSide){window.__lcSide=1;
+/* Streamlit saves the sidebar's open/closed state whenever it's toggled, and on the next load that beats "auto"; forget
+   it, so a computer always starts with the sidebar out and a phone with it in */
+try{const keys=()=>Object.keys(localStorage).filter(k=>k.startsWith('stSidebarCollapsed-'));
+const shut=keys().some(k=>localStorage.getItem(k)==='true');keys().forEach(k=>localStorage.removeItem(k));
+addEventListener('pagehide',()=>keys().forEach(k=>localStorage.removeItem(k)));
+if(shut&&window.innerWidth>768){let n=0;const open=()=>{const b=document.querySelector('[data-testid="stExpandSidebarButton"]');
+if(b)b.click();else if(20>++n)setTimeout(open,100);};open();}}catch(e){}}
 if(!window.__lcKeyboard){window.__lcKeyboard=1;const vv=window.visualViewport;
 /* phones: --lc-kb is how much of the page the keyboard covers; the message box rides on it, and the page is put back
    wherever iOS slid it, so the conversation stays put. */
