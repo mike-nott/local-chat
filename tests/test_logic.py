@@ -121,17 +121,21 @@ class Chat(Base):          # an inference server: lists models, refuses an empty
 class Clef(Chat):          # lists a model but has no chat endpoint
     def do_POST(self): self.body(); self.reply(404, {"detail": "Not Found"})
 
+class Loaded(Base):        # a model that has finished loading (its own class, so Chat's count of chat checks stays put)
+    def do_GET(self): self.reply(200, {"data": [{"id": "q", "owned_by": "ninfer"}]}) if self.path == "/v1/models" else self.reply(404, {})
+    def do_POST(self): self.body(); self.reply(400, {"error": "bad"})
+
 class Locked(Base):        # an MCP server that wants a token
     def do_GET(self): self.reply(401, {}, [("WWW-Authenticate", "Bearer")])
     def do_POST(self): self.body(); self.reply(401, {}, [("WWW-Authenticate", "Bearer")])
 
 class OpenMCP(Base):       # an MCP server with no token; forgets sessions when `restarted` is set
-    sessions, restarted = set(), False
+    sessions, restarted, made = set(), False, 0
     def do_GET(self): self.reply(405, {})
     def do_POST(self):
         msg = self.body(); sid = self.headers.get("Mcp-Session-Id")
         if msg.get("method") == "initialize":
-            new = f"s{len(OpenMCP.sessions) + 1}"; OpenMCP.sessions.add(new)
+            OpenMCP.made += 1; new = f"s{OpenMCP.made}"; OpenMCP.sessions.add(new)   # never reused, even after a restart
             return self.reply(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "fleet-mcp"}}}, [("Mcp-Session-Id", new)])
         if sid not in OpenMCP.sessions: return self.reply(404, {"error": "session not found"})
         if "id" not in msg: return self.reply(202)
@@ -149,6 +153,23 @@ def test_look_at():
         assert look(open_) == ("mcp", f"http://{open_[0]}:{open_[1]}/mcp", (False, "Fleet-MCP"))
     finally:
         for s in (s1, s2, s3, s4): s.shutdown()
+
+def test_loading_server_is_found_soon():
+    """A port that takes connections but doesn't answer yet (a model still loading) is skipped briefly, not for 10 min."""
+    look, silent = app["look_at"], app["silent_ports"]()
+    s, hp = serve(Loaded)
+    try:
+        real = app["requests"].get
+        def slow(url, **kw): raise app["requests"].exceptions.ReadTimeout()
+        app["requests"].get = slow
+        try:
+            assert look(hp) is None and silent[hp][1] == 1 and silent[hp][0] - app["time"].time() <= 10
+            silent[hp] = (0, silent[hp][1]); assert look(hp) is None and silent[hp][1] == 2   # backs off: 20 s next
+        finally: app["requests"].get = real
+        assert look(hp) is None                                       # still in its quiet time
+        silent[hp] = (0, silent[hp][1])
+        hit = look(hp); assert hit and hit[0] == "llm" and hp not in silent, hit   # answered: forgotten, found
+    finally: s.shutdown()
 
 def test_mcp_reconnects_after_restart():
     s, hp = serve(OpenMCP)

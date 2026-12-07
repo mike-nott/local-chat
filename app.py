@@ -144,7 +144,7 @@ def listening_ports():
     return sorted(found, key=lambda x: x[1])
 
 @st.cache_resource(show_spinner=False)
-def silent_ports(): return {}                  # (host, port) → time until which it is skipped: it took a connection, never answered
+def silent_ports(): return {}                  # (host, port) → (skip until, misses): it took a connection, never answered
 
 @st.cache_resource(show_spinner=False)
 def chat_checked(): return {}                  # (host, port, model ids) → takes chat? Asked once per server and model set, not every scan
@@ -153,18 +153,20 @@ def look_at(hp):
     """One port: ('llm', base, [models]) for an OpenAI-style server that takes chat, ('mcp', url, (needs_token, name))
     for an MCP endpoint, else None. Changes nothing: GETs, an empty chat request that is always refused, and an MCP
     initialize where the endpoint is open."""
-    if silent_ports().get(hp, 0) > time.time(): return None
+    if silent_ports().get(hp, (0, 0))[0] > time.time(): return None
     base = f"http://{hp[0]}:{hp[1]}"
     try:
         r = requests.get(f"{base}/v1/models", timeout=(0.3, 1.5))
+        silent_ports().pop(hp, None)                 # it answered
         if r.ok and isinstance((d := r.json()).get("data"), list) and d["data"]:
             seen = (*hp, tuple(m.get("id") for m in d["data"]))
             if seen not in chat_checked():          # an empty request: a chat server refuses it as incomplete (400/422),
                 c = requests.post(f"{base}/v1/chat/completions", json={}, timeout=(0.3, 3))   # one without chat (Clef) as unknown;
                 chat_checked()[seen] = c.status_code not in (404, 405)                       # servers log the refusal, so ask once
             return ("llm", base, d["data"]) if chat_checked()[seen] else None
-    except requests.exceptions.ReadTimeout:                                              # one without chat (Clef) as unknown
-        silent_ports()[hp] = time.time() + 600; return None
+    except requests.exceptions.ReadTimeout:     # skipped for a while: 10 s, then 20, 40 … up to 10 min. Short at first, as a
+        n = silent_ports().get(hp, (0, 0))[1] + 1    # model still loading (after a Fleet switch) looks the same until it's ready
+        silent_ports()[hp] = (time.time() + min(600, 10 * 2 ** (n - 1)), n); return None
     except Exception: pass
     try:
         r = requests.get(f"{base}/mcp", timeout=(0.3, 1))
