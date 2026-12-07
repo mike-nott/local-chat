@@ -413,7 +413,7 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
 [data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem var(--lc-pad, 0.75rem); height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
 [data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column;   /* the light/dark switch sits at the bottom */
-  min-height: calc(100dvh - 3.2rem - env(safe-area-inset-top) - var(--lc-pad, 0.75rem));}}  /* dvh: the height iOS shows, toolbars and all */
+  min-height: calc(100dvh - 3.2rem - var(--lc-pad, 0.75rem));}}  /* dvh: the height iOS shows, toolbars and all */
 .brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
   gap: 0.55rem; margin-top: -0.2rem;}}
 .brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
@@ -500,9 +500,9 @@ html.lc-home.lc-kbup {{--lc-pad: 0.75rem;}}
 /* the page itself never scrolls (the conversation scrolls inside it): nothing for iOS to slide up and leave there */
 html, body {{height: 100%; overflow: hidden; overscroll-behavior: none;}}
 @media (max-width: 640px) {{
-  .block-container {{padding: calc(1.5rem + env(safe-area-inset-top)) 1rem 7rem;}}
-  [data-testid="stSidebarUserContent"] {{padding-top: calc(0.4rem + env(safe-area-inset-top));}}
-  [data-testid="stExpandSidebarButton"] {{top: env(safe-area-inset-top); min-width: 44px; min-height: 44px;}}
+  .block-container {{padding: 1.5rem 1rem 7rem;}}
+  [data-testid="stSidebarUserContent"] {{padding-top: 0.4rem;}}
+  [data-testid="stExpandSidebarButton"] {{top: 0; min-width: 44px; min-height: 44px;}}
   .hello {{margin-top: 18vh; font-size: 1.6rem;}} .loading {{margin-top: 20vh;}}
   input, textarea, [data-testid="stChatInput"] textarea, [data-testid="stTextInputRootElement"] input,
   [data-testid="stSelectbox"] input, [data-testid="stTextArea"] textarea {{font-size: 16px !important;}}

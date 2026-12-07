@@ -85,7 +85,8 @@ streamlit`), then `bash run.sh`, which serves `http://127.0.0.1:8501/` on this m
 
 Open the box's tailnet address in Safari on an iPhone (with the Tailscale app on). On a narrow screen the sidebar
 starts closed, so you land on the chat; tap » for it. Text boxes use 16 px type so iOS doesn't zoom, and buttons,
-switches and bins are about 40 px to tap.
+switches and bins are about 40 px to tap. The message box rides on top of the keyboard while you type, and sending
+closes the keyboard.
 
 **Add to Home Screen** (Safari's Share menu) makes it an app: the Local Chat icon (`static/`, served by Streamlit at
 `/app/static/`), named after the box, opening full screen with no browser bars and clear of the notch and home bar.
