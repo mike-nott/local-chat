@@ -552,8 +552,9 @@ if(kb!==last){last=kb;const h=document.documentElement;h.style.setProperty('--lc
 if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit);}
 document.addEventListener('focusin',e=>{if(e.target.matches('textarea,input')&&!tick)tick=setInterval(()=>{fit();const a=document.activeElement;if(!(a&&a.matches('textarea,input'))){clearInterval(tick);tick=0;fit();}},120);},true);
 document.addEventListener('focusout',e=>{if(e.target.matches('textarea,input'))setTimeout(fit,60);},true);
-/* sending closes the keyboard: the page redraws after a send, and a keyboard left up would cover the new message box */
-const close=()=>{if(!window.matchMedia('(pointer: coarse)').matches)return;  /* touch screens only: on a computer the box keeps focus */
+/* sending closes an on-screen keyboard: the page redraws after a send, and a keyboard left up would cover the new
+   message box. Only when one is covering the page (last, from fit): with a real keyboard the box keeps focus. */
+const close=()=>{fit();if(!(last>0))return;
 setTimeout(()=>{const a=document.activeElement;if(a&&a.matches('textarea,input'))a.blur();},30);};
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&e.target.matches('[data-testid="stChatInputTextArea"]'))close();},true);
 document.addEventListener('click',e=>{if(e.target.closest('[data-testid="stChatInputSubmitButton"]'))close();},true);}})();</script>""",
