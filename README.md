@@ -195,7 +195,7 @@ listens on `127.0.0.1` and is published on your tailnet only.
 |---|---|
 | `app.py` | the whole app |
 | `.streamlit/config.toml` | Streamlit's base theme (Everforest dark, so the first paint is dark) and static file serving |
-| `static/` | the app icon: `icon.svg`, and the 180 px and 512 px PNGs phones use |
+| `static/` | the app icon: `icon.svg`, and the 180 px and 512 px PNGs phones use; `favicon.svg` and `favicon.png`, the browser-tab icon with no background |
 | `local-chat.service` | systemd unit template, rendered by `install.sh` |
 | `local-chat.plist` | macOS launch agent template, rendered by `install.sh` |
 | `install.sh` / `run.sh` | service install / quick start |

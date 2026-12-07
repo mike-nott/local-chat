@@ -374,7 +374,7 @@ def backend_servers(cli, fresh=False):
 # ---- page --------------------------------------------------------------------------------------------------------------
 try: TITLE = page_title(st.context.url, machine_title())   # per visit: the address the browser used
 except Exception: TITLE = machine_title()
-st.set_page_config(page_title=TITLE, page_icon=os.path.join(HERE, "static", "icon-512.png"), layout="centered",
+st.set_page_config(page_title=TITLE, page_icon=os.path.join(HERE, "static", "favicon.png"), layout="centered",
                    initial_sidebar_state="auto")        # auto: open on a computer, closed on a phone
 ss = st.session_state
 for k, v in dict(msgs=[], temperature=DEFAULT, top_p=DEFAULT, max_tokens=DEFAULT, tool_rounds=TOOL_ROUNDS_DEFAULT,
