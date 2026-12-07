@@ -411,9 +411,9 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, button, input, texta
 {MD} p {{line-height: 1.65; font-size: 0.98rem;}}
 /* sidebar */
 [data-testid="stSidebar"], [data-testid="stSidebar"] > div {{background: {P['side']}; border-right: 1px solid {P['border']};}}
-[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem max(0.75rem, env(safe-area-inset-bottom)); height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
+[data-testid="stSidebarUserContent"] {{padding: 0.4rem 1.2rem var(--lc-pad, 0.75rem); height: calc(100% - 2.4rem); margin-top: -2.4rem;}}  /* pulled up 2.4rem: as much shorter, or it overflows */
 [data-testid="stSidebarUserContent"] > div > div {{display: flex; flex-direction: column;   /* the light/dark switch sits at the bottom */
-  min-height: calc(100dvh - 3.2rem - env(safe-area-inset-top) - max(0.75rem, env(safe-area-inset-bottom)));}}  /* dvh: the height iOS shows, toolbars and all */
+  min-height: calc(100dvh - 3.2rem - env(safe-area-inset-top) - var(--lc-pad, 0.75rem));}}  /* dvh: the height iOS shows, toolbars and all */
 .brand {{font-weight: 700; font-size: 1.6rem; letter-spacing: -0.02em; color: {P['text']}; display: flex; align-items: center;
   gap: 0.55rem; margin-top: -0.2rem;}}
 .brand .dot {{width: 0.62rem; height: 0.62rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,0.04);}}
@@ -492,7 +492,11 @@ pre, [data-testid="stCode"] {{background: {P['bubble']} !important;}} pre code, 
 /* phones: room for the notch and home bar when opened from the home screen, 16px text boxes so iOS doesn't zoom,
    and touch targets of about 40px */
 /* the message box sits low: one small gap, or the home bar's height where there is one (Streamlit leaves 56px) */
-[data-testid="stBottomBlockContainer"] {{padding: 1rem 1rem max(0.75rem, env(safe-area-inset-bottom)) !important; position: relative;}}
+html.lc-home {{--lc-pad: 1.5rem;}}  /* home-screen app: clear of the home bar, unless the keyboard is up */
+html.lc-home.lc-kbup {{--lc-pad: 0.75rem;}}
+[data-testid="stBottomBlockContainer"] {{padding: 1rem 1rem var(--lc-pad, 0.75rem) !important; position: relative;}}
+/* the message box sits on top of a phone keyboard (--lc-kb, set by the script below), and the conversation keeps room for it */
+[data-testid="stBottom"] {{bottom: var(--lc-kb, 0px) !important;}}
 /* the page itself never scrolls (the conversation scrolls inside it): nothing for iOS to slide up and leave there */
 html, body {{height: 100%; overflow: hidden; overscroll-behavior: none;}}
 @media (max-width: 640px) {{
@@ -513,7 +517,8 @@ html, body {{height: 100%; overflow: hidden; overscroll-behavior: none;}}
 
 # Home-screen app: iOS and Android read these from the page when it's added to the home screen. Streamlit has no way to
 # set <head> tags, so a script adds them: the icon (static/, served by Streamlit), full-screen with no browser bars, the
-# box's name, the page colour behind the status bar, and viewport-fit=cover so the notch insets above apply.
+# box's name, and the page colour. No viewport-fit=cover: added by a script it comes too late, and iOS
+# then counts the notch twice.
 APP_META = json.dumps({"title": TITLE, "color": P["bg"]})
 with st.container(key="headtags"):
     st.html("""<script>(function(){const m=""" + APP_META + """,h=document.head;
@@ -523,14 +528,24 @@ const root=location.origin+location.pathname.replace(/[^/]*$/,'');
 set('link','rel','apple-touch-icon',{href:root+'app/static/icon-180.png'});
 set('meta','name','apple-mobile-web-app-capable',{content:'yes'});set('meta','name','mobile-web-app-capable',{content:'yes'});
 set('meta','name','apple-mobile-web-app-title',{content:m.title});set('meta','name','application-name',{content:m.title});
-set('meta','name','apple-mobile-web-app-status-bar-style',{content:'black-translucent'});set('meta','name','theme-color',{content:m.color});
+set('meta','name','theme-color',{content:m.color});
 set('link','rel','manifest',{href:'data:application/manifest+json,'+encodeURIComponent(JSON.stringify({name:m.title,short_name:m.title,
  display:'standalone',start_url:root,background_color:m.color,theme_color:m.color,
  icons:[{src:root+'app/static/icon-512.png',sizes:'512x512',type:'image/png'},{src:root+'app/static/icon-180.png',sizes:'180x180',type:'image/png'}]}))});
-const v=h.querySelector('meta[name="viewport"]');if(v&&!/viewport-fit/.test(v.content))v.content+=', viewport-fit=cover';
-if(!window.__lcKeyboard){window.__lcKeyboard=1;const back=()=>{if(window.scrollY||window.scrollX)window.scrollTo(0,0);};
-document.addEventListener('focusout',e=>{if(e.target.matches('textarea,input'))setTimeout(back,60);},true);
-if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(visualViewport.height>=window.innerHeight-1)back();});}})();</script>""",
+
+if(!window.__lcKeyboard){window.__lcKeyboard=1;const vv=window.visualViewport;
+/* phones: --lc-kb is how much of the page the keyboard covers; the message box rides on it, and the page is put back
+   wherever iOS slid it, so the conversation stays put. */
+if(navigator.standalone)document.documentElement.classList.add('lc-home');
+let last=-1,tick=0;const fit=()=>{if(!vv)return;const kb=Math.max(0,Math.round(window.innerHeight-vv.height-vv.offsetTop));
+if(kb!==last){last=kb;const h=document.documentElement;h.style.setProperty('--lc-kb',kb+'px');h.classList.toggle('lc-kbup',kb>0);}if(window.scrollY||window.scrollX)window.scrollTo(0,0);};
+if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit);}
+document.addEventListener('focusin',e=>{if(e.target.matches('textarea,input')&&!tick)tick=setInterval(()=>{fit();const a=document.activeElement;if(!(a&&a.matches('textarea,input'))){clearInterval(tick);tick=0;fit();}},120);},true);
+document.addEventListener('focusout',e=>{if(e.target.matches('textarea,input'))setTimeout(fit,60);},true);
+/* sending closes the keyboard: the page redraws after a send, and a keyboard left up would cover the new message box */
+const close=()=>setTimeout(()=>{const a=document.activeElement;if(a&&a.matches('textarea,input'))a.blur();},30);
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&e.target.matches('[data-testid="stChatInputTextArea"]'))close();},true);
+document.addEventListener('click',e=>{if(e.target.closest('[data-testid="stChatInputSubmitButton"]'))close();},true);}})();</script>""",
             unsafe_allow_javascript=True)
 
 
@@ -809,7 +824,7 @@ def show_stop_button():
     bottom, centre to centre, so it follows the box when a phone keyboard moves it."""
     st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
 [data-testid="stLayoutWrapper"]:has(> .st-key-stopbox) {{position: absolute; left: 0; right: 0; bottom: 0; height: 0;}}  /* out of the flow: no gap */
-.st-key-stopbox {{position: absolute; right: calc(1rem + 17px); bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 13px);
+.st-key-stopbox {{position: absolute; right: calc(1rem + 17px); bottom: calc(var(--lc-pad, 0.75rem) + 13px);
   width: auto !important; z-index: 1001;}}
 .st-key-stop button, .st-key-stop button:hover, .st-key-stop button:focus, .st-key-stop button:active {{width: 34px; height: 34px;
   min-height: 0; padding: 0; border-radius: 50%; border: none !important; background: {P['accent']} !important;
