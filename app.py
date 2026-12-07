@@ -553,7 +553,8 @@ if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit);}
 document.addEventListener('focusin',e=>{if(e.target.matches('textarea,input')&&!tick)tick=setInterval(()=>{fit();const a=document.activeElement;if(!(a&&a.matches('textarea,input'))){clearInterval(tick);tick=0;fit();}},120);},true);
 document.addEventListener('focusout',e=>{if(e.target.matches('textarea,input'))setTimeout(fit,60);},true);
 /* sending closes the keyboard: the page redraws after a send, and a keyboard left up would cover the new message box */
-const close=()=>setTimeout(()=>{const a=document.activeElement;if(a&&a.matches('textarea,input'))a.blur();},30);
+const close=()=>{if(!window.matchMedia('(pointer: coarse)').matches)return;  /* touch screens only: on a computer the box keeps focus */
+setTimeout(()=>{const a=document.activeElement;if(a&&a.matches('textarea,input'))a.blur();},30);};
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&e.target.matches('[data-testid="stChatInputTextArea"]'))close();},true);
 document.addEventListener('click',e=>{if(e.target.closest('[data-testid="stChatInputSubmitButton"]'))close();},true);}})();</script>""",
             unsafe_allow_javascript=True)
