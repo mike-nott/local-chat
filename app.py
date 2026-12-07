@@ -543,6 +543,11 @@ const shut=keys().some(k=>localStorage.getItem(k)==='true');keys().forEach(k=>lo
 addEventListener('pagehide',()=>keys().forEach(k=>localStorage.removeItem(k)));
 if(shut&&window.innerWidth>768){let n=0;const open=()=>{const b=document.querySelector('[data-testid="stExpandSidebarButton"]');
 if(b)b.click();else if(20>++n)setTimeout(open,100);};open();}}catch(e){}}
+if(!window.__lcFocus){window.__lcFocus=1;
+/* computers: the cursor starts in the message box, once the page has loaded (unless something else has been clicked by
+   then). Not on phones, where it would pop the keyboard up. */
+if(window.matchMedia('(hover: hover)').matches){let n=0;const go=()=>{const t=document.querySelector('[data-testid="stChatInputTextArea"]');
+const a=document.activeElement;if(a&&a!==document.body)return;if(t&&!t.disabled)t.focus();else if(60>++n)setTimeout(go,250);};go();}}
 if(!window.__lcKeyboard){window.__lcKeyboard=1;const vv=window.visualViewport;
 /* phones: --lc-kb is how much of the page the keyboard covers; the message box rides on it, and the page is put back
    wherever iOS slid it, so the conversation stays put. */
