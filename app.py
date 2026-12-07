@@ -805,7 +805,7 @@ def stream_once(body, pending, stats, rslot, cslot):
 
 def show_stop_button():
     """Swap the send arrow for a stop square while streaming. Pressing it reruns the page, which ends the stream. It sits in
-    the message box's own container (st._bottom), pinned over the arrow: 34px in from the box's right, 30px up from its
+    the message box's own container (st.bottom), pinned over the arrow: 34px in from the box's right, 30px up from its
     bottom, centre to centre, so it follows the box when a phone keyboard moves it."""
     st.markdown(f"""<style>[data-testid="stChatInputSubmitButton"] {{visibility: hidden;}}
 [data-testid="stLayoutWrapper"]:has(> .st-key-stopbox) {{position: absolute; left: 0; right: 0; bottom: 0; height: 0;}}  /* out of the flow: no gap */
@@ -850,7 +850,7 @@ if sub:
     tools, dispatch = gather_tools()
 
     h0, q0 = cache_counters(BASE, ENGINE)
-    stop_slot = st._bottom.empty()                    # beside the message box, not in the conversation
+    stop_slot = st.bottom.empty()                    # beside the message box, not in the conversation
     with stop_slot.container(key="stopbox"): show_stop_button()
     pending = {"role": "assistant", "content": "", "reasoning": "", "thought_label": "Thought", "meta": "", "rounds": [], "raw": None}
     ss.msgs.append(pending); stats = {}
