@@ -20,6 +20,9 @@ def test_names():
     assert pt("https://macbook-pro.tailb0722d.ts.net/", "MacBook Pro") == "MacBook Pro"   # same name: the computer's spelling
     assert pt("http://127.0.0.1:8501/", "Spark1") == "Spark1" and pt("http://localhost:8501/", "Spark1") == "Spark1"
     assert pt("http://192.168.1.6:8501/", "Spark1") == "Spark1" and pt(None, "Spark1") == "Spark1"
+    mn = app["model_name"]
+    assert mn("Atomic/Qwen4-35B-A3B") == "Qwen4-35B-A3B" and mn("/models/qwen/q.gguf") == "q.gguf" and mn("gpt-oss") == "gpt-oss"
+    assert mn("C:\\models\\q.gguf") == "q.gguf" and mn("org/model/") == "model" and mn(None) == ""
     m = app["mcp_name"]
     assert m("comfy") == "Comfy-MCP" and m("comfy-mcp") == "Comfy-MCP" and m("fleet_mcp") == "Fleet-MCP" and m(None) == "MCP"
 

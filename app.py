@@ -51,6 +51,11 @@ def tidy_name(name):
         return w[:1].upper() + w[1:]
     return " ".join(word(w) for w in re.split(r"[-_\s]+", name or "") if w)
 
+def model_name(mid):
+    """A model id as shown: without any leading folders (Atomic/Qwen4-35B → Qwen4-35B, /models/x.gguf → x.gguf). The full
+    id is still what is sent to the server."""
+    return re.split(r"[/\\]", (mid or "").rstrip("/\\"))[-1] or mid or ""
+
 def page_title(url, machine):
     """The name in the address the page was opened with (its Tailscale name: dgx-sparks.….ts.net → DGX Sparks), else the
     computer's. Where both name the same thing (macbook-pro / MacBook Pro), the computer's spelling wins."""
@@ -638,9 +643,9 @@ with st.sidebar:
     st.markdown(f'<div class="engine">{ENGINES[ENGINE]["label"]}</div>', unsafe_allow_html=True)
     if len(choices) > 1:                              # every model running on this box, from every server found
         pick = st.selectbox("Model", list(choices), index=list(choices).index(ss.model), key="model_ctl", label_visibility="collapsed",
-                            format_func=lambda k: choices[k][1]["id"])
+                            format_func=lambda k: model_name(choices[k][1]["id"]))
         if pick != ss.model: ss.model = pick; ss.msgs = []; st.rerun()
-    else: st.markdown(f'<div class="model">{MODEL}</div>', unsafe_allow_html=True)
+    else: st.markdown(f'<div class="model">{html.escape(model_name(MODEL))}</div>', unsafe_allow_html=True)
     # Thinking level: the server's own default starts selected when it is known (Splash says, vLLM/SGLang/llama-server
     # show it), and nothing is selected when it isn't. Either way nothing is sent until a different level is picked;
     # clicking the selected level again clears it. "Off" = thinking disabled, where the model supports it.
